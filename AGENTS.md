@@ -6,6 +6,7 @@
 Follow [.github/WORKFLOW.md](.github/WORKFLOW.md), Lu's one workflow for every repo. This repo's values:
 
 - Release and integration branch: `main`. Open PRs against `main`.
-- Required CI checks: none. The local gate described in this repo is the bar.
+- Required CI checks: none.
+- Local gate: `for test in tests/*_smoke.lua; do lua "$test" || exit 1; done`, `bash tests/runtime_compile_smoke.sh`, and `find scripts -name '*.lua' -print0 | xargs -0 -n1 luac -p`. This is the bar until CI exists.
 - Changelog: `CHANGELOG.md`.
 <!-- workflow:end -->
