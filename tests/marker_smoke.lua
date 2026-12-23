@@ -31,15 +31,15 @@ assert(template.unit_node == "j_head", "priority visibility should raycast to th
 local definition = template.create_widget_defintion(template, "pivot")
 local styles = {}
 for _, pass in ipairs(definition) do styles[pass.style_id] = pass.style end
-assert(styles.top and styles.bottom and styles.left and styles.right, "Perkaholic style needs a four-line box")
+assert(styles.top and styles.bottom and styles.left and styles.right, "Black Balls 3 style needs a four-line box")
 assert(styles.health_bg and styles.health_fill, "priority ESP should include a health bar")
-assert(styles.name.font_type == "mono_tide_regular", "Perkaholic style needs a compact monospace label")
+assert(styles.name.font_type == "mono_tide_regular", "Black Balls 3 style needs a compact monospace label")
 assert(styles.name.font_size == 13 and styles.flag.font_size == 11,
     "names and flags should remain readable over the game")
 assert(styles.name_shadow and styles.flag_shadow,
-    "ESP text should use the Perkaholic one-pixel shadow")
+    "ESP text should use the Black Balls 3 one-pixel shadow")
 assert(styles.top.color[2] == 255 and styles.top.color[3] == 158 and styles.top.color[4] == 181,
-    "Perkaholic accent should be #ff9eb5")
+    "Black Balls 3 accent should be #ff9eb5")
 
 local unit = {}
 local marker = {
