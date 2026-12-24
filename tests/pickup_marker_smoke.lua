@@ -365,4 +365,27 @@ ALIVE = nil
 marker.remove = false
 template.update_function(nil, nil, widget, marker)
 assert(marker.remove, "pickup markers should fail closed when the lifecycle table is unavailable")
+do
+    local states
+    for i = 1, 20 do
+        local name, value = debug.getupvalue(template.on_exit, i)
+        if name == "transition_states" then states = value end
+    end
+    local removed_unit = {}
+    local removed, newer = { unit = removed_unit }, { unit = removed_unit }
+    states[removed_unit] = {}
+    mod.pickup_marker_refs[removed_unit] = newer
+    template.on_exit(nil, removed)
+    assert(states[removed_unit],
+        "an old pickup marker exit must keep a newer replacement's animation state")
+    -- _remove_world_marker clears the ref before the game calls on_exit.
+    mod.pickup_marker_refs[removed_unit] = nil
+    mod.pickup_active_markers[removed_unit] = true
+    template.on_exit(nil, removed)
+    assert(states[removed_unit] == nil,
+        "removing a pickup marker must release its animation state")
+    assert(mod.pickup_active_markers[removed_unit],
+        "an old pickup marker exit must not cancel a pending replacement")
+    mod.pickup_active_markers[removed_unit] = nil
+end
 print("BallHammer pickup marker smoke: ok")

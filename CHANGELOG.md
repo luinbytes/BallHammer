@@ -17,5 +17,6 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 - Units can hold several smart tags. The mod replaces the player's own threat tag and never repeats an active order, because repeating it cancels it.
 - Merged `dev`, including the deferred `hook_require` hooks for `action_handler` and `action_shoot`.
 - `hook_require` callbacks hook each file table once. DMF repeats the callback on every later `require`, which filled the chat with "Attempting to rehook active hook" warnings.
+- Removing a horde or pickup marker now also releases its animation state.
 - The smoke test workflow from `dev` now also runs for `main`.
 - Synced the shared workflow files from luinbytes/workflow.

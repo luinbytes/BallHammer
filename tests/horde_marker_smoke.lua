@@ -182,4 +182,27 @@ markers[1].remove = false
 template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[1].widget, markers[1], nil, nil, 2.3)
 assert(markers[1].remove,
     "horde markers should fail closed when the lifecycle table is unavailable")
+do
+    local states
+    for i = 1, 20 do
+        local name, value = debug.getupvalue(template.on_exit, i)
+        if name == "transition_states" then states = value end
+    end
+    local removed_unit = {}
+    local removed, newer = { unit = removed_unit }, { unit = removed_unit }
+    states[removed_unit] = {}
+    mod.horde_marker_refs[removed_unit] = newer
+    template.on_exit(nil, removed)
+    assert(states[removed_unit],
+        "an old horde marker exit must keep a newer replacement's animation state")
+    -- _remove_world_marker clears the ref before the game calls on_exit.
+    mod.horde_marker_refs[removed_unit] = nil
+    mod.horde_active_markers[removed_unit] = true
+    template.on_exit(nil, removed)
+    assert(states[removed_unit] == nil,
+        "removing a horde marker must release its animation state")
+    assert(mod.horde_active_markers[removed_unit],
+        "an old horde marker exit must not cancel a pending replacement")
+    mod.horde_active_markers[removed_unit] = nil
+end
 print("BallHammer horde marker smoke: ok")

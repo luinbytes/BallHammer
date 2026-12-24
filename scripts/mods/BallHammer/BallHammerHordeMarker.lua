@@ -358,9 +358,13 @@ template.on_enter = function(widget, marker)
 end
 
 template.on_exit = function(_, marker)
-    if mod.horde_marker_refs[marker.unit] == marker then
+    local current = mod.horde_marker_refs[marker.unit]
+    if current == marker then
         mod.horde_marker_refs[marker.unit] = nil
         mod.horde_active_markers[marker.unit] = nil
+    end
+    -- The ref is already nil when the mod removed the marker itself.
+    if current == nil or current == marker then
         transition_states[marker.unit] = nil
     end
 end
