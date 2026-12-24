@@ -27,9 +27,18 @@ local DamageProfile = optional_require("scripts/utilities/attack/damage_profile"
 local HitZone = optional_require("scripts/utilities/attack/hit_zone")
 local Weakspot = optional_require("scripts/utilities/attack/weakspot")
 
-mod._damage_action_names = { "action_shoot_zoomed", "action_shoot", "action_shoot_hip" }
-mod._damage_profile_from_settings = function(settings)
+mod._dauntless_double_tag = optional_require(
+    "scripts/settings/smart_tag/double_tag/dauntless_double_tag_settings"
+)
+
+mod._damage_action_names = {
+    "action_shoot_zoomed", "action_shoot", "action_shoot_hip", "action_shoot_short_beam",
+}
+mod._damage_profile_from_settings = function(settings, special_active)
     if not settings then return nil end
+    if special_active and settings.fire_special_configuration then
+        settings = { fire_configuration = settings.fire_special_configuration }
+    end
     local ok, value = pcall(Action.damage_template, settings)
     return ok and type(value) == "table" and value or nil
 end
@@ -391,6 +400,9 @@ local function refresh_settings()
     enable_companion_target = mod:get("enable_companion_target")
     companion_distance = mod:get("companion_distance")
     enable_auto_whistle = mod:get("enable_auto_whistle")
+    mod._enable_whip_aim = mod:get("enable_whip_aim")
+    mod._enable_novitiate_mark = mod:get("enable_novitiate_mark")
+    mod._novitiate_mark_reserve = mod:get("novitiate_mark_reserve") or 20
     enable_aim_director = mod:get("enable_aim_director")
     enable_threat_markers = mod:get("enable_threat_markers")
     enable_threat_reactions = mod:get("enable_threat_reactions")
@@ -635,6 +647,8 @@ local function add_esp_for_unit(unit)
     if not unit_data then return end
     local breed = unit_data:breed()
     if not breed then return end
+    -- The game tags friendly companions, the support Valkyrie and hazard effects as minions too.
+    if breed.is_untargetable or breed.faction_name == "imperium" then return end
     local tags = breed.tags or {}
     local is_enemy = tags.minion or tags.horde or tags.special or tags.elite or tags.monster
         or tags.captain or tags.cultist_captain or BREED_DATA[breed.name]
@@ -771,7 +785,8 @@ mod.on_setting_changed = function(setting_id)
         return
     end
 
-    if setting_id == "esp_controller_activation" then
+    if setting_id == "esp_controller_activation" or setting_id == "enable_whip_aim"
+        or setting_id == "enable_novitiate_mark" or setting_id == "novitiate_mark_reserve" then
         refresh_settings()
         return
     end
@@ -1085,6 +1100,13 @@ mod:hook_safe("HudElementWorldMarkers", "update", function(self, dt, t)
 end)
 
 local function has_line_of_sight(physics_world, target_unit, origin, direction, distance)
+    -- The game's own aim assist rejects targets behind anything this filter hits.
+    if PhysicsWorld.raycast(
+        physics_world, origin, direction, distance, "any", "types", "statics",
+        "collision_filter", "filter_ray_aim_assist_line_of_sight"
+    ) then
+        return false
+    end
     local hits = PhysicsWorld.raycast(
         physics_world,
         origin,
@@ -1325,6 +1347,60 @@ local function update_companion_target(player_unit, first_person, origin, physic
     companion_target = chosen
 end
 
+-- The Novitiate's double tag spends Faith, and a second mark removes the first.
+mod._update_novitiate_mark = function(player_unit, unit_data, first_person, origin, physics_world, t)
+    if not mod._enable_novitiate_mark or not mod._dauntless_double_tag
+        or unit_data:archetype_name() ~= "dauntless" then return end
+    local next_t = mod._novitiate_mark_next_t or 0
+    if t < next_t and t >= next_t - 2 then return end
+    mod._novitiate_mark_next_t = t + 0.35
+
+    local ability = ScriptUnit.has_extension(player_unit, "ability_system")
+    local extension_manager = Managers.state and Managers.state.extension
+    local smart_tag_system = extension_manager and extension_manager:system("smart_tag_system")
+    if not ability or not smart_tag_system or not HEALTH_ALIVE then return end
+    local base_cost = mod._dauntless_double_tag.ability_resource_cost(
+        ScriptUnit.has_extension(player_unit, "talent_system")
+    )
+    if base_cost <= 0 then return end
+    local enough, cost = ability:has_enough_ability_resource("combat_ability", base_cost)
+    if not enough or ability:remaining_ability_resource("combat_ability") - cost
+        < mod._novitiate_mark_reserve then return end
+
+    local mark_name = "dauntless_enemy_companion_target"
+    local best_unit, best_score
+    for unit, data in pairs(unit_data_map) do
+        if data.companion_targetable and HEALTH_ALIVE[unit] then
+            local tag_ids = smart_tag_system:unit_tag_ids(unit)
+            for i = 1, tag_ids and #tag_ids or 0 do
+                local tag = smart_tag_system:tag_by_id(tag_ids[i])
+                if tag and tag:tagger_unit() == player_unit
+                    and tag:template().name == mark_name then return end
+            end
+            local body = native_vector(Unit.world_position(unit, 1))
+            if body and mod._can_order_target(first_person, body, data.base_height) then
+                local offset = body + Vector3(0, 0, data.base_height * 0.6) - origin
+                local distance = Vector3.length(offset)
+                local score = data.companion_danger * 0.65 + (1 - distance / companion_distance) * 0.35
+                if distance > 0 and distance <= companion_distance
+                    and (not best_score or score > best_score)
+                    and has_line_of_sight(
+                        physics_world, unit, origin, Vector3.normalize(offset), distance
+                    ) then
+                    best_unit, best_score = unit, score
+                end
+            end
+        end
+    end
+    local target = best_unit and ScriptUnit.has_extension(best_unit, "smart_tag_system")
+    local template = target and target:contextual_tag_template(player_unit, true)
+    -- Without the talent the game falls back to a plain ping.
+    if not template or template.name ~= mark_name then return end
+    if mod._send_companion_order(smart_tag_system, player_unit, best_unit) then
+        mod._novitiate_mark_next_t = t + 1
+    end
+end
+
 local function queue_auto_whistle(target_unit)
     if not mod._runtime_active() or not enable_auto_whistle
         or target_unit == auto_whistle_used_target
@@ -1399,27 +1475,43 @@ local function danger_score(unit)
     return 0.2
 end
 
+-- One lookup per fixed tick, shared by the director and the reach checks.
+mod._tick_weapon_template = function(weapon_action)
+    if not mod._tick_template_resolved then
+        mod._tick_template = weapon_action
+            and WeaponTemplate.current_weapon_template(weapon_action) or nil
+        mod._tick_template_resolved = true
+    end
+    return mod._tick_template
+end
+
 local function current_damage_profile(player_unit)
     if not Action or not DamageProfile then return nil end
     local unit_data = ScriptUnit.has_extension(player_unit, "unit_data_system")
     local weapon_action = unit_data and unit_data:read_component("weapon_action")
-    local weapon_template = weapon_action and WeaponTemplate.current_weapon_template(weapon_action)
+    local weapon_template = mod._tick_weapon_template(weapon_action)
     if not weapon_template or not weapon_template.actions then return nil end
 
+    local inventory = unit_data:read_component("inventory")
+    local slot = inventory and inventory.wielded_slot == "slot_secondary"
+        and unit_data:read_component("slot_secondary")
+    local special_active = slot and slot.special_active
     local actions = weapon_template.actions
     local profile = mod._damage_profile_from_settings(
-        actions[weapon_action.current_action_name]
+        actions[weapon_action.current_action_name], special_active
     )
     if not profile then
         for i = 1, #mod._damage_action_names do
-            profile = mod._damage_profile_from_settings(actions[mod._damage_action_names[i]])
+            profile = mod._damage_profile_from_settings(
+                actions[mod._damage_action_names[i]], special_active
+            )
             if profile then break end
         end
     end
     if not profile then
         local entry_actions = weapon_template.entry_actions
         local entry_name = entry_actions and entry_actions.primary_action
-        profile = mod._damage_profile_from_settings(actions[entry_name])
+        profile = mod._damage_profile_from_settings(actions[entry_name], special_active)
     end
     if not profile then return nil end
     local ok, lerp_values = pcall(DamageProfile.lerp_values, profile, player_unit, 1)
@@ -1435,17 +1527,101 @@ mod._current_director_profile = function(player_unit)
     return mod._director_profile, mod._director_lerp_values
 end
 
+mod._weapon_reach_cache = setmetatable({}, { __mode = "k" })
+mod._longest_sweep = function(template)
+    local reach = mod._weapon_reach_cache[template]
+    if reach == nil then
+        reach = false
+        for name, settings in pairs(template.actions) do
+            local box = settings.kind == "sweep" and settings.weapon_box
+            if box and (name:find("_light_") or name:find("_heavy_")) then
+                reach = math.max(reach or 0,
+                    math.max(box[1] or 0, box[2] or 0, box[3] or 0) * (settings.range_mod or 1))
+            end
+        end
+        mod._weapon_reach_cache[template] = reach
+    end
+    return reach or nil
+end
+
+-- Hard range of flame, beam and hitscan weapons. Weapons with projectiles have no cap.
+mod._ranged_reach = function(player_unit, unit_data)
+    local inventory = unit_data:read_component("inventory")
+    if not inventory or inventory.wielded_slot ~= "slot_secondary" then return nil end
+    local template = mod._tick_weapon_template(unit_data:read_component("weapon_action"))
+    if not template or not template.actions then return nil end
+    local reach = mod._weapon_reach_cache[template]
+    if reach == nil then
+        reach = false
+        local flame, projectile = false, false
+        for name, settings in pairs(template.actions) do
+            -- Every weapon carries the quick-throw grenade actions.
+            local kind = not name:find("^grenade_ability") and settings.kind
+            local fire = settings.fire_configuration
+                or settings.fire_configurations and settings.fire_configurations[1]
+            local shot = fire and (fire.hit_scan_template or fire.beam_template or fire.shotshell)
+            if kind == "flamer_gas" or kind == "flamer_gas_burst" then
+                flame = true
+            elseif kind == "shoot_projectile" or kind == "spawn_projectile" then
+                projectile = true
+            elseif shot and shot.range then
+                reach = math.max(reach or 0, shot.range)
+            end
+        end
+        if projectile then reach = false elseif flame and not reach then reach = "flame" end
+        mod._weapon_reach_cache[template] = reach
+    end
+    if reach == "flame" then
+        local weapon = ScriptUnit.has_extension(player_unit, "weapon_system")
+        local flame = weapon and weapon:size_of_flame_template()
+        return flame and flame.range
+    end
+    return reach or nil
+end
+
+-- Generated clicks must not throw grenades, place crates or use the Novitiate's syringe.
+mod._can_generate_fire = function(unit_data)
+    local inventory = unit_data:read_component("inventory")
+    local slot = inventory and inventory.wielded_slot
+    if slot == "slot_primary" or slot == "slot_secondary" then return true end
+    if slot ~= "slot_grenade_ability" then return false end
+    local weapon_action = unit_data:read_component("weapon_action")
+    local template = weapon_action and WeaponTemplate.current_weapon_template(weapon_action)
+    local inputs = template and template.action_inputs
+    return inputs and not inputs.aim_released
+        and weapon_action.template_name ~= "dauntless_syringe" or false
+end
+
 local function melee_aim_reach(unit_data, attack_held)
     if not attack_held then return nil end
     local inventory = unit_data:read_component("inventory")
     if not inventory or inventory.wielded_slot ~= "slot_primary" then return nil end
     local action = unit_data:read_component("weapon_action")
-    local template = action and WeaponTemplate.current_weapon_template(action)
+    local template = mod._tick_weapon_template(action)
     local settings = template and template.actions and template.actions[action.current_action_name]
-    local box = settings and settings.weapon_box or template and template.weapon_box
+    local box = settings and settings.weapon_box
+    if not box then
+        -- Windups have no box of their own, and the template's can be shorter than the swing.
+        local sweep = template and template.actions and mod._longest_sweep(template)
+        if sweep then return sweep + 1.5 end
+        box = template and template.weapon_box
+    end
     if not box then return 4 end
     local range = math.max(box[1] or 0, box[2] or 0, box[3] or 0)
     return range * (settings and settings.range_mod or 1) + 1.5
+end
+
+-- Hitbox actors sleep away from the player and can keep an old position, so read the
+-- skeleton nodes they are attached to instead.
+mod._zone_position = function(unit, unit_data, zone_name)
+    local names = unit_data:hit_zone_actors(zone_name)
+    if not names or #names == 0 then return nil end
+    local sum = Vector3(0, 0, 0)
+    for i = 1, #names do
+        local node = Actor.node(Unit.actor(unit, names[i]))
+        sum = sum + native_vector(Unit.world_position(unit, node))
+    end
+    return sum * (1 / #names)
 end
 
 local function director_candidates(target_unit)
@@ -1475,8 +1651,10 @@ local function director_candidates(target_unit)
         local seen = {}
         for i = 1, #breed.hit_zones do
             local name = breed.hit_zones[i].name
+            -- "afro" is the near-miss volume around an enemy; the tongue is usually retracted.
             if name and name ~= "center_mass" and name ~= "shield"
-                and name ~= "captain_void_shield" and not seen[name] then
+                and name ~= "captain_void_shield" and name ~= "afro"
+                and name ~= "tongue" and not seen[name] then
                 seen[name] = true
                 local armor_ok, armor_type = pcall(Armor.armor_type, target_unit, breed, name)
                 local weakspot_ok, weakspot, shield = pcall(
@@ -1527,7 +1705,7 @@ local function director_candidates(target_unit)
     for i = 1, #candidates do
         local candidate = candidates[i]
         local position_ok, position = pcall(
-            HitZone.hit_zone_center_of_mass, target_unit, candidate.name, true
+            mod._zone_position, target_unit, unit_data, candidate.name
         )
         if position_ok and position then
             positioned[#positioned + 1] = {
@@ -1580,7 +1758,9 @@ local function target_metrics(
 
     local candidates, director_handled = director_candidates(target_unit)
     for i = 1, candidates and #candidates or 0 do
-        local position, score, visible, distance = evaluate(candidates[i].position, true)
+        local position, score, visible, distance = evaluate(
+            candidates[i].position, locked_zone_only
+        )
         if visible then
             if within_fov(position, distance) then return position, score, true, distance end
             if locked_zone_only then return nil end
@@ -1684,6 +1864,25 @@ local function select_aim_target(
 
     locked_position:store(current_position)
     return locked_position:unbox(), current_visible, locked_target, current_distance
+end
+
+-- Shows what a wrong lock was on, and how far the raw hitbox is from the visible skeleton.
+mod._log_aim_lock = function(target, position, distance, mode)
+    local unit_data = ScriptUnit.has_extension(target, "unit_data_system")
+    local breed = unit_data and unit_data:breed()
+    local gap = "unknown"
+    pcall(function()
+        local hitbox = native_vector(HitZone.hit_zone_center_of_mass(target, "head", true))
+        gap = string.format("%.2f",
+            Vector3.length(hitbox - mod._zone_position(target, unit_data, "head")))
+    end)
+    local x, y, z = Vector3.to_elements(position)
+    local root_x, root_y, root_z = Vector3.to_elements(Unit.world_position(target, 1))
+    mod:info(string.format(
+        "[Aim] Aim lock %s breed=%s distance=%.1f aim=(%.1f, %.1f, %.1f) root=(%.1f, %.1f, %.1f) hitbox_gap=%s",
+        mode, breed and breed.name or "unknown", distance or 0,
+        x, y, z, root_x, root_y, root_z, gap
+    ))
 end
 
 local function aim_at_position(player, first_person, target_position, dt, smoothness)
@@ -2290,6 +2489,8 @@ mod._reset_transient_runtime = function()
     auto_whistle_pending_target = nil
     auto_whistle_used_target = nil
     auto_whistle_hold_until = nil
+    mod._novitiate_mark_next_t = 0
+    mod._logged_lock = nil
     next_smart_target_refresh_t = 0
     next_preview_scan_t = 0
     next_guard_push_t = 0
@@ -2304,6 +2505,7 @@ mod._reset_transient_runtime = function()
     table.clear(resource_history)
     table.clear(director_score_cache)
     mod._director_profile_resolved = false
+    mod._tick_template_resolved = false
     mod._director_profile = nil
     mod._director_lerp_values = nil
 end
@@ -2476,6 +2678,10 @@ mod:hook("HumanInputHandler", "_parse_input", function(
         )
     end
     if generated_fire and governor_suppress_fire then generated_fire = false end
+    if generated_fire then
+        local wielded_data = ScriptUnit.has_extension(player_unit, "unit_data_system")
+        generated_fire = wielded_data and mod._can_generate_fire(wielded_data) or false
+    end
     if requested_auto_fire_mode and not generated_fire then
         requested_auto_fire_mode = nil
         requested_auto_fire_until = nil
@@ -2509,9 +2715,10 @@ mod:hook("HumanInputHandler", "_parse_input", function(
         or action_inputs.shoot and "shoot"
     if not hip_action then return end
     local action_two_index = lookup.action_two_hold
-    local action = action_two_index and input_cache[action_two_index][index]
-        and action_inputs.zoom_shoot
-        and "zoom_shoot" or hip_action
+    local alternate_fire = unit_data:read_component("alternate_fire")
+    local zoomed = alternate_fire and alternate_fire.is_active
+        or action_two_index and input_cache[action_two_index][index]
+    local action = zoomed and action_inputs.zoom_shoot and "zoom_shoot" or hip_action
     local input_sequence = action_inputs[action] and action_inputs[action].input_sequence
     local press_driven = false
     for i = 1, input_sequence and #input_sequence or 0 do
@@ -2555,7 +2762,8 @@ mod._hook_required_file("scripts/utilities/action/action_handler", "_calculate_t
     local player = Managers.player and Managers.player:local_player(1)
     if not player or self._unit ~= player.player_unit then return time_scale end
     local kind = action_settings and action_settings.kind
-    if mod._rapid_fire_active and kind and kind:find("^shoot") then
+    -- Speeding up a beam only cuts it short.
+    if mod._rapid_fire_active and kind and kind ~= "shoot_beam" and kind:find("^shoot") then
         return time_scale * mod._rapid_fire_speed
     end
     if mod._quick_reload_enabled and (kind == "reload_state" or kind == "reload_shotgun") then
@@ -2570,6 +2778,11 @@ mod._hook_required_file("scripts/extension_systems/weapon/actions/action_shoot",
     local player = Managers.player and Managers.player:local_player(1)
     if not mod._rapid_fire_active
         or not player or self._player_unit ~= player.player_unit then
+        return settings
+    end
+    -- Flames and beams spend ammo faster at a higher rate without extra damage.
+    local kind = self._action_settings and self._action_settings.kind
+    if kind == "shoot_beam" or kind == "flamer_gas" or kind == "flamer_gas_burst" then
         return settings
     end
     local rapid_settings = {}
@@ -2670,8 +2883,10 @@ mod:hook_safe("PlayerUnitFirstPersonExtension", "fixed_update", function(self, u
     local visibility_origin = player_camera_position(player, first_person.position)
     update_companion_target(unit, first_person, visibility_origin, physics_world, t)
     update_auto_whistle_from_companion_state(unit)
+    mod._update_novitiate_mark(unit, unit_data, first_person, visibility_origin, physics_world, t)
     update_survival(unit, first_person, t)
     mod._director_profile_resolved = false
+    mod._tick_template_resolved = false
     mod._director_profile = nil
     mod._director_lerp_values = nil
 
@@ -2688,6 +2903,21 @@ mod:hook_safe("PlayerUnitFirstPersonExtension", "fixed_update", function(self, u
     elseif activation_is_held(
         aim_activation, aimbot_held, mod._controller_activations.aim, self._input_extension
     ) then
+        mode = "aim"
+    end
+    local weapon_action = unit_data:read_component("weapon_action")
+    local ability_template = weapon_action and weapon_action.template_name
+    if ability_template == "dauntless_syringe" then
+        -- The syringe picks a teammate from the crosshair, so never turn it to an enemy.
+        hud_aim_mode = nil
+        clear_aim_lock()
+        set_aim_preview(nil, nil, nil, nil)
+        return
+    end
+    local whip = ability_template == "dauntless_whip"
+    if whip and not mode and mod._enable_whip_aim
+        and (weapon_action.current_action_name == "action_aim_left"
+            or weapon_action.current_action_name == "action_aim_right") then
         mode = "aim"
     end
     hud_aim_mode = mode
@@ -2738,7 +2968,8 @@ mod:hook_safe("PlayerUnitFirstPersonExtension", "fixed_update", function(self, u
     local melee_reach = melee_aim_reach(
         unit_data, activation_is_held("left_mouse", false, "off", self._input_extension)
     )
-    if melee_reach then distance_limit = math.min(distance_limit, melee_reach) end
+    local reach = whip and 6 or melee_reach or mod._ranged_reach(unit, unit_data)
+    if reach then distance_limit = math.min(distance_limit, reach) end
     local fov = mode == "trigger" and trigger_fov or aim_fov
     local target_position, visible, target, target_distance = select_aim_target(
         physics_world, visibility_origin, camera_forward,
@@ -2754,7 +2985,14 @@ mod:hook_safe("PlayerUnitFirstPersonExtension", "fixed_update", function(self, u
         set_aim_preview(preview_target, preview_position, mode, preview_distance)
         clear_aim_lock()
     end
-    if not target_position then return end
+    if not target_position then
+        mod._logged_lock = nil
+        return
+    end
+    if enable_survival_debug and target ~= mod._logged_lock then
+        mod._logged_lock = target
+        mod._log_aim_lock(target, target_position, target_distance, mode)
+    end
 
     local smoothness = mode == "rage" and rage_smoothness
         or mode == "trigger" and trigger_smoothness

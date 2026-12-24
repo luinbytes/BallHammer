@@ -18,7 +18,8 @@ BallHammer is a [Darktide Mod Framework](https://github.com/Darktide-Mod-Framewo
 - Left mouse, right mouse, either mouse button, a custom keyboard/mouse keybind, or a rebound controller action alias
 - Configurable magnet triggerbot with aim radius, fire radius, and smoothing
 - Rage mode that selects visible on-screen targets using danger, range, and crosshair weighting
-- Melee-aware aim range limits mouse-one targeting to enemies inside the current weapon sweep reach
+- Weapon-aware aim range limits targeting to enemies inside the current sweep, flame, beam, or shot range
+- Opt-in Sister Novitiate options: whip auto-aim, and automatic special marking that keeps a set amount of Faith
 - Optional timed repeat fire for press-driven, non-automatic weapons whenever mouse one is held
 - Held Rapid Fire has a configurable 1.1x to 10x multiplier; opt-in Quick Reload is capped at 5x
 - Optional local weapon recoil and spread suppression without camera compensation
@@ -30,11 +31,11 @@ BallHammer is a [Darktide Mod Framework](https://github.com/Darktide-Mod-Framewo
 - Opt-in defensive reactions use bounded safe-window timing, preserve held attacks until the final dodge window, keep the player's movement direction, and dodge committed specialist, rager, and overhead attacks
 - Opt-in Guard Brain preserves a configurable stamina reserve and pushes only when at least three nearby melee threats cover the available retreat directions
 - Opt-in Warp and Heat Governor predicts the next resource increase, stops unsafe generated shots, and can use the current weapon's native quell or non-damaging vent input when no nearby threat exists
-- Diagnostic logging records threat timing and reaction decisions for live compatibility checks without changing the safe defaults
+- Diagnostic logging records aim locks, threat timing and reaction decisions for live compatibility checks without changing the safe defaults
 
 ## Configuration
 
-Open Darktide's **Mod Options**, then select **BallHammer**. Settings are grouped under **Visuals and HUD**, **Aim Assistance**, **Defense and Survival**, and **Weapon and Companion**, with the existing feature sections nested inside them.
+Open Darktide's **Mod Options**, then select **BallHammer**. Settings are grouped under **Visuals and HUD**, **Aim Assistance**, **Defense and Survival**, and **Weapon, Companion and Class**, with the existing feature sections nested inside them.
 
 ESP can also be toggled by entering `/esp` in the in-game chat or by assigning **Toggle ESP Keybind**. Aimbot and triggerbot retain a target only while it stays inside their FOV; rage mode retains any visible on-screen target. Releasing the activation clears the lock.
 
@@ -42,7 +43,7 @@ Controller support is opt-in and only responds while Darktide reports the gamepa
 
 Pickup ESP defaults to all pickups and can show only supplies, stimms, crafting materials, mission items, or a custom per-item selection.
 
-Threat markers and armor-aware hit-zone selection are enabled by default. Automatic companion orders, threat reactions, Guard Brain, resource governing, automatic quell or safe vent, emergency physical-input override, and diagnostic logging are all opt-in. Diagnostic logging records decisions but does not gate automatic reactions. Unknown or changed game states remain marker-only rather than guessing an input.
+Threat markers and armor-aware hit-zone selection are enabled by default. Automatic companion orders, Sister Novitiate options, threat reactions, Guard Brain, resource governing, automatic quell or safe vent, emergency physical-input override, and diagnostic logging are all opt-in. Diagnostic logging records decisions but does not gate automatic reactions. Unknown or changed game states remain marker-only rather than guessing an input.
 
 The Tactical HUD section independently controls the system panel, horizontal threat compass, compass range, squad list, shared opacity, and HUD transition animation. Darktide's native HUD scale also applies to the complete element.
 

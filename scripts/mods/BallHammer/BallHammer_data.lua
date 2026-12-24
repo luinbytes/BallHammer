@@ -536,6 +536,31 @@ local data = {
                     },
                 },
             },
+            {
+                setting_id = "novitiate_settings",
+                type = "group",
+                sub_widgets = {
+                    {
+                        setting_id = "enable_whip_aim",
+                        type = "checkbox",
+                        default_value = false,
+                    },
+                    {
+                        setting_id = "enable_novitiate_mark",
+                        type = "checkbox",
+                        default_value = false,
+                        sub_widgets = {
+                            {
+                                setting_id = "novitiate_mark_reserve",
+                                type = "numeric",
+                                default_value = 20,
+                                range = { 0, 100 },
+                                decimals_number = 0,
+                            },
+                        },
+                    },
+                },
+            },
         },
     },
 }
@@ -560,7 +585,7 @@ data.options.widgets = {
     {
         setting_id = "utility_category",
         type = "group",
-        sub_widgets = { sections[10], sections[11] },
+        sub_widgets = { sections[10], sections[11], sections[13] },
     },
 }
 
