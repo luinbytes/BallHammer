@@ -61,6 +61,13 @@ assert(widget.content.name == "Ritualist" and widget.content.flag == "SPECIAL",
 assert(widget.style.top.color[3] == 80 and widget.style.name.text_color[3] == 80,
     "priority markers should use their breed category color")
 assert(mod.marker_refs[unit] == marker, "marker should register its unit reference")
+local replacement = { unit = unit, data = marker.data, draw = true, base_height = 1.8 }
+mod.active_markers[unit] = true
+template.on_enter(widget, replacement, template)
+template.on_exit(nil, marker)
+assert(mod.marker_refs[unit] == replacement and mod.active_markers[unit],
+    "an old priority marker exit must not clear a newer replacement")
+marker = replacement
 live_data = { name = "Ritualist", flag = "SPECIAL", color = { 255, 255, 80, 80 } }
 
 local vector = {}
@@ -146,4 +153,17 @@ assert(widget.style.top.color[1] == 64 and widget.style.name.text_color[1] == 64
 assert(widget.style.top.color[2] == 255 and widget.style.top.color[3] == 80 and
     widget.style.top.color[4] == 80,
     "occluded priority ESP should restore its category color")
+
+live_data = nil
+local invalid_marker = { unit = unit, data = nil, draw = true, base_height = 1.8 }
+template.on_enter(widget, invalid_marker)
+template.update_function(parent, { scale = 1, inverse_scale = 1 }, widget, invalid_marker)
+assert(invalid_marker.remove and not widget.visible,
+    "priority markers should remove themselves instead of rendering stale data")
+
+HEALTH_ALIVE = nil
+invalid_marker.remove = false
+template.update_function(parent, { scale = 1, inverse_scale = 1 }, widget, invalid_marker)
+assert(invalid_marker.remove,
+    "priority markers should fail closed when the lifecycle table is unavailable")
 print("BallHammer marker smoke: ok")

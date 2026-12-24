@@ -100,7 +100,6 @@ local settings = {
     max_distance = 80,
     outline_distance = 30,
     esp_controller_activation = "off",
-    enable_aimbot = true,
     aim_distance = 80,
     aim_fov = 30,
     aim_smoothness = 55,
@@ -144,6 +143,7 @@ local settings = {
     enable_auto_vent = false,
     peril_target = 90,
     heat_target = 90,
+    enable_ui_motion = true,
 }
 local messages = {}
 local hooks = {}
@@ -190,7 +190,10 @@ package.preload["scripts/extension_systems/weapon/actions/action_shoot"] = funct
     return recoil_api.action_shoot
 end
 package.preload["scripts/utilities/action/action"] = function()
-    return { damage_template = function() return director_profile end }
+    return { damage_template = function(action)
+        last_damage_action = action
+        return director_profile
+    end }
 end
 package.preload["scripts/utilities/attack/armor"] = function()
     return { armor_type = function(_, _, name) return name end }
@@ -216,9 +219,8 @@ end
 package.preload["scripts/utilities/attack/hit_zone"] = function()
     return {
         get_name = function(_, actor) return actor.hit_zone end,
-        hit_zone_center_of_mass = function(unit, name)
-            return director_positions[unit] and director_positions[unit][name]
-        end,
+        -- A sleeping hitbox reports wherever it was last awake.
+        hit_zone_center_of_mass = function() return Vector3(-50, 3, 9) end,
     }
 end
 package.preload["scripts/utilities/attack/weakspot"] = function()
@@ -227,8 +229,15 @@ end
 package.preload["scripts/settings/damage/attack_settings"] = function()
     return { attack_types = { companion_dog = "companion_dog" } }
 end
+novitiate = { faith = 100, cost = 25, archetype = "dauntless", tag = "dauntless_enemy_companion_target" }
+package.preload["scripts/settings/smart_tag/double_tag/dauntless_double_tag_settings"] = function()
+    return { ability_resource_cost = function() return novitiate.cost end }
+end
 package.preload["scripts/utilities/weapon/weapon_template"] = function()
-    return { current_weapon_template = function(component) return component.template end }
+    return { current_weapon_template = function(component)
+        weapon_template_lookups = (weapon_template_lookups or 0) + 1
+        return component.template
+    end }
 end
 local HumanInputHandler = {
     _parse_input = function(self, input_cache, input_service, index)
@@ -273,6 +282,11 @@ local mod = {
             return handler(original, ...)
         end
     end,
+    -- DMF runs the callback again each time the game requires the file.
+    hook_require = function(_, path, callback)
+        callback(require(path))
+        callback(require(path))
+    end,
 }
 
 get_mod = function() return mod end
@@ -300,10 +314,11 @@ HEALTH_ALIVE = {}
 ALIVE = { [player_unit] = true }
 BLACKBOARDS = {}
 local orientation = { yaw = 0, pitch = 0 }
+player_alive = true
 local player = {
     player_unit = player_unit,
     viewport_name = "player_1",
-    unit_is_alive = function() return true end,
+    unit_is_alive = function() return player_alive end,
     get_orientation = function() return orientation end,
     set_orientation = function(_, yaw, pitch, roll)
         orientation.yaw, orientation.pitch, orientation.roll = yaw, pitch, roll
@@ -322,12 +337,51 @@ local companion_can_order = false
 local companion_orders = {}
 local companion_unit = {}
 local companion_network_unit = {}
+-- Darktide 1.14 tags: a unit holds several tags, and repeating your own tag cancels it.
+smart_tags = { by_id = {}, by_unit = {}, interactions = {} }
+smart_tags.add = function(id, tagger, target, template_name)
+    smart_tags.by_id[id] = {
+        tagger_unit = function() return tagger end,
+        template = function() return { name = template_name } end,
+    }
+    smart_tags.by_unit[target] = smart_tags.by_unit[target] or {}
+    table.insert(smart_tags.by_unit[target], id)
+end
+smart_tags.system = {
+    unit_tag_ids = function(_, unit) return smart_tags.by_unit[unit] or {} end,
+    tag_by_id = function(_, id) return smart_tags.by_id[id] end,
+    trigger_tag_interaction = function(_, id, tagger, target, is_double_tag)
+        table.insert(smart_tags.interactions, {
+            id = id, tagger = tagger, target = target, is_double_tag = is_double_tag,
+        })
+        return true
+    end,
+    set_contextual_unit_tag = function(_, tagger, target, is_double_tag)
+        companion_orders[#companion_orders + 1] = {
+            tagger = tagger, target = target, is_double_tag = is_double_tag,
+        }
+    end,
+}
+smart_tags.extension = function(unit)
+    return {
+        contextual_tag_template = function(_, _, is_double_tag)
+            if novitiate.active and is_double_tag then return { name = novitiate.tag } end
+            return { name = is_double_tag and "enemy_companion_target" or "enemy_over_here" }
+        end,
+        can_add_tag = function() return #(smart_tags.by_unit[unit] or {}) < 4 end,
+    }
+end
 local hud_camera_position = Vector3(0, 0, 0)
 RESOLUTION_LOOKUP = { height = 1080, scale = 1 }
 local whistle_equipped = false
 local whistle_charged = false
 local whistle_action_valid = true
 local ability_extension = {
+    has_enough_ability_resource = function(_, ability_type, needed)
+        assert(ability_type == "combat_ability")
+        return needed <= novitiate.faith, needed
+    end,
+    remaining_ability_resource = function() return novitiate.faith end,
     get_current_grenade_ability_name = function()
         return whistle_equipped and "adamant_whistle" or "adamant_grenade"
     end,
@@ -365,6 +419,7 @@ unit_ids[player_unit] = 1
 id_units[1] = player_unit
 GameSession = {
     has_game_object_field = function(_, object_id, field)
+        replicated_field_checks = (replicated_field_checks or 0) + 1
         local unit = id_units[object_id]
         return unit and replicated_fields[unit]
             and replicated_fields[unit][field] ~= nil or false
@@ -384,6 +439,7 @@ end
 local weapon_extension = {
     action_input_is_currently_valid = function() return shot_ready end,
     recoil_template = function() return {} end,
+    size_of_flame_template = function() return { range = flame_range } end,
 }
 Managers = {
     ui = {
@@ -442,15 +498,7 @@ Managers = {
                     return { socket_units = function() return luggable_socket_units end }
                 end
                 if name == "smart_tag_system" then
-                    return {
-                        set_contextual_unit_tag = function(_, tagger, target, alternate)
-                            companion_orders[#companion_orders + 1] = {
-                                tagger = tagger,
-                                target = target,
-                                alternate = alternate,
-                            }
-                        end,
-                    }
+                    return smart_tags.system
                 end
             end,
         },
@@ -483,7 +531,7 @@ ScriptUnit = {
         if unit == player_unit then
             if system == "companion_spawner_system" then
                 return companion_can_order and {
-                    companion_can_tag_order = function() return true end,
+                    has_any_spawned_companions = function() return true end,
                     companion_units = function() return { companion_unit } end,
                 } or nil
             end
@@ -503,7 +551,9 @@ ScriptUnit = {
                 return { _recoil_component = local_recoil_component }
             end
             return {
+                archetype_name = function() return novitiate.archetype end,
                 read_component = function(_, name)
+                    if name == "alternate_fire" then return { is_active = toggle_ads } end
                     if name == "first_person" then
                         return { position = Vector3(0, 0, 0), rotation = camera_rotation }
                     end
@@ -520,7 +570,10 @@ ScriptUnit = {
                         return { current_percentage = warp_percentage }
                     end
                     if name == "slot_primary" or name == "slot_secondary" then
-                        return { overheat_current_percentage = heat_percentage }
+                        return {
+                            overheat_current_percentage = heat_percentage,
+                            special_active = bolt_blessed,
+                        }
                     end
                     if name == "slot_unarmed" then
                         return setmetatable({}, {
@@ -552,6 +605,7 @@ ScriptUnit = {
         if system == "behavior_system" and units[unit].running_action then
             return { running_action = function() return units[unit].running_action end }
         end
+        if system == "smart_tag_system" then return smart_tags.extension(unit) end
         if system == "health_system" then
             return {
                 current_health_percent = function() return units[unit].health or 1 end,
@@ -561,10 +615,14 @@ ScriptUnit = {
             breed = function()
                 return units[unit].breed_data or { name = units[unit].breed }
             end,
+            hit_zone_actors = function(_, name)
+                return director_positions[unit] and director_positions[unit][name] and { name }
+            end,
         }
     end,
 }
 Unit = {
+    actor = function(unit, name) return { unit = unit, hit_zone = name } end,
     get_data = function(unit, key)
         local data = units[unit]
         if key == "pickup_type" then return data and data.pickup_type end
@@ -581,7 +639,8 @@ Unit = {
     world_position = function(unit, node)
         if unit == player_unit then return Vector3(0, 0, 0) end
         local data = units[unit]
-        local position = data.nodes and data.nodes[node] or data.position
+        local position = type(node) == "table" and director_positions[unit][node.zone]
+            or data.nodes and data.nodes[node] or data.position
         local x, y, z = Vector3.to_elements(position)
         if data.mixed_vector then
             data.position_reads = (data.position_reads or 0) + 1
@@ -601,7 +660,10 @@ World = {
         return physics_world
     end,
 }
-Actor = { unit = function(actor) return actor.unit end }
+Actor = {
+    unit = function(actor) return actor.unit end,
+    node = function(actor) return { zone = actor.hit_zone } end,
+}
 raycast_calls = 0
 PhysicsWorld = {
     raycast = function(world, origin, direction, _, cast_type, ...)
@@ -614,6 +676,12 @@ PhysicsWorld = {
         local arguments = { ... }
         local options = {}
         for i = 1, #arguments, 2 do options[arguments[i]] = arguments[i + 1] end
+        if cast_type == "any" then
+            assert(options.types == "statics"
+                and options.collision_filter == "filter_ray_aim_assist_line_of_sight",
+                "aim visibility should first use the game's own aim assist occlusion check")
+            return static_occluded or false
+        end
         assert(cast_type == "all", "aim visibility should collect line-of-sight hits")
         if options.collision_filter == "filter_player_character_shooting_raycast" then
             return { { false, false, false, { unit = player_unit } } }
@@ -633,6 +701,12 @@ hud_settings = { mod.get_hud_settings() }
 assert(hud_settings[1] and hud_settings[2] and hud_settings[3] == 80
     and hud_settings[4] and hud_settings[5] == 80,
     "tactical HUD should expose safe defaults to the registered native element")
+assert(mod.get_ui_motion_enabled(), "HUD motion should default on")
+settings.enable_ui_motion = false
+mod.on_setting_changed("enable_ui_motion")
+assert(not mod.get_ui_motion_enabled(), "HUD motion changes should apply live")
+settings.enable_ui_motion = true
+mod.on_setting_changed("enable_ui_motion")
 hud_rows = mod.get_hud_status_rows()
 assert(#hud_rows == 5 and hud_rows[1].label == "AIM" and hud_rows[1].key == "LMB"
     and hud_rows[4].state == "OFF" and hud_rows[5].state == "OFF",
@@ -793,6 +867,20 @@ for pickup_type, expected_name in pairs(stimm_names) do
     assert(marker_events[#marker_events].data.filter_id,
         pickup_type .. " should expose an individual custom-filter id")
 end
+consumed_pickup = {}
+units[consumed_pickup] = {
+    pickup_type = "large_metal",
+    position = Vector3(1, 6, 0),
+}
+ALIVE[consumed_pickup] = true
+hooks["InteracteeExtension.init"](nil, nil, consumed_pickup)
+consumed_pickup_marker = { remove = false }
+mod.pickup_marker_refs[consumed_pickup] = consumed_pickup_marker
+assert(hooks["InteracteeExtension.set_used"],
+    "pickup cleanup must hook the current interactee-consumed lifecycle seam")
+hooks["InteracteeExtension.set_used"]({ _unit = consumed_pickup })
+assert(consumed_pickup_marker.remove and mod.get_pickup_data(consumed_pickup) == nil,
+    "consuming a live pickup must remove its marker and cached data immediately")
 settings.pickup_filter = "stimms"
 mod.on_setting_changed("pickup_filter")
 assert(not mod.get_pickup_visible({ category = "materials" })
@@ -993,11 +1081,9 @@ hooks["HealthExtension.init"](nil, nil, blocked_best)
 hooks["HealthExtension.init"](nil, nil, visible_fallback)
 
 mod.aimbot_held(false)
-settings.enable_aimbot = false
 settings.aim_activation = "right_mouse"
 settings.aim_smoothness = 80
 settings.aim_curve = 0
-mod.on_setting_changed("enable_aimbot")
 mod.on_setting_changed("aim_activation")
 mod.on_setting_changed("aim_smoothness")
 mod.on_setting_changed("aim_curve")
@@ -1028,7 +1114,7 @@ local expected_yaw = math.atan2(8, 1.5) - math.pi * 0.5
 local expected_pitch = math.asin(0.5 / math.sqrt(1.5 * 1.5 + 8 * 8 + 0.5 * 0.5))
 local aim_alpha = 1 - math.exp(-(2 + (100 - settings.aim_smoothness) * 0.22) * 0.1)
 assert(math.abs(orientation.yaw - expected_yaw * aim_alpha) < 0.0001 and orientation.yaw ~= expected_yaw,
-    "right mouse should interpolate smoothly even when the legacy enable flag is false")
+    "right mouse should interpolate smoothly when aim activation is held")
 assert(math.abs(orientation.pitch - expected_pitch * aim_alpha) < 0.0001 and orientation.roll == 0,
     "a target above the crosshair must move aim up, not down")
 
@@ -1127,13 +1213,13 @@ assert(animated_target == angular_pick and animated_x == 8 and animated_y == 40 
         tostring(animated_target == angular_pick), animated_x or -1, animated_y or -1, animated_z or -1))
 assert(far_preview_radius < near_preview_radius,
     "the visible acquisition circle should shrink with target distance")
-assert(raycast_calls - preview_raycast_calls == 1,
+assert(raycast_calls - preview_raycast_calls == 2,
     "idle preview should update its selected target without rescanning every enemy each frame")
 units[angular_pick].nodes.j_head = Vector3(1, 40, 2.2)
 camera_rotation = Vector3.normalize(Vector3(1, 40, 2.2))
 preview_raycast_calls = raycast_calls
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 0, 3.9055)
-assert(raycast_calls - preview_raycast_calls == 1 and not mod.get_aim_preview(),
+assert(raycast_calls - preview_raycast_calls == 2 and not mod.get_aim_preview(),
     "an occluded preview should test only its lock before the next acquisition scan")
 units[angular_pick].nodes.j_head = Vector3(8, 40, 2.2)
 camera_rotation = Vector3.normalize(Vector3(8, 40, 2.2))
@@ -1483,6 +1569,17 @@ weapon_action_component.template.action_inputs = weapon_action_inputs
 weapon_action_component.start_t = 1.4
 assert(parse_network_input(8),
     "press-driven weapons named shoot should repeat with Darktide's native timing")
+toggle_ads = true
+weapon_extension.action_input_is_currently_valid = function(_, _, action) checked_shot = action end
+weapon_action_component.start_t = 1.42
+parse_network_input(8.1)
+parse_network_input(8.2)
+assert(checked_shot == "zoom_shoot",
+    "auto fire should use the aimed shot while toggled aim down sights is active")
+toggle_ads = false
+parse_network_input(8.3)
+assert(checked_shot == "shoot", "auto fire should use the hip shot when not aiming")
+weapon_extension.action_input_is_currently_valid = function() return shot_ready end
 input_values.action_one_hold = false
 assert(not parse_network_input(9),
     "releasing mouse one should stop and reset semi-automatic fire")
@@ -1742,6 +1839,13 @@ hooks["PlayerUnitFirstPersonExtension.fixed_update"](
 )
 assert(orientation.yaw == 0 and orientation.pitch == 0,
     "a preferred weakspot leaving FOV should unlock instead of cascading down the body")
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 3.0, 33
+)
+fallback_director_target, fallback_director_position = mod.get_aim_preview()
+assert(fallback_director_target == directed_target and fallback_director_position
+    and select(1, Vector3.to_elements(fallback_director_position)) == 0,
+    "a later scan should acquire the next visible damageable zone")
 held_action = nil
 prefer_director_head = false
 director_actor = nil
@@ -1831,10 +1935,16 @@ mod.on_setting_changed("enable_companion_target")
 mod.on_setting_changed("companion_distance")
 companion_can_order = true
 held_action = nil
+smart_tags.saved_camera = camera_rotation
+function look_at(unit)
+    local x, y, z = Vector3.to_elements(units[unit].position)
+    camera_rotation = Vector3.normalize(Vector3(x, y, z + units[unit].breed_data.base_height * 0.6))
+end
+look_at(companion_gunner)
 local companion_yaw, companion_pitch = orientation.yaw, orientation.pitch
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 2.0, 20)
 assert(companion_orders[1] and companion_orders[1].tagger == player_unit and
-    companion_orders[1].target == companion_gunner and companion_orders[1].alternate == "companion_order",
+    companion_orders[1].target == companion_gunner and companion_orders[1].is_double_tag == true,
     "companion auto-target should issue the native order for the highest weighted special")
 assert(orientation.yaw == companion_yaw and orientation.pitch == companion_pitch,
     "companion targeting must not move the player's aim")
@@ -1893,10 +2003,12 @@ units[companion_gunner].position = Vector3(2, 5, 0)
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 3.6, 36)
 assert(#companion_orders == 2,
     "a fresh companion order should remain damage-gated during its travel window")
+look_at(companion_gunner)
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 6.21, 62)
 assert(companion_orders[3] and companion_orders[3].target == companion_gunner,
     "a rejected companion order should eventually release its distance-based wait")
 HEALTH_ALIVE[companion_gunner] = false
+look_at(companion_hound)
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 6.22, 63)
 assert(companion_orders[4] and companion_orders[4].target == companion_hound,
     "a dead commanded target should unlock an immediate replacement")
@@ -1936,12 +2048,70 @@ hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, pla
 assert(#companion_orders == orders_before_rescue,
     "Darktide's native-excluded netted state should not trigger a rescue override")
 disabling_type = "pounced"
+camera_rotation = Vector3(0, -1, 0)
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 6.29, 67)
+assert(#companion_orders == orders_before_rescue,
+    "a distant attacker behind the player cannot be ordered: the server rejects that tag")
+look_at(companion_gunner)
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 6.3, 67)
 assert(#companion_orders == orders_before_rescue + 1
     and companion_orders[#companion_orders].target == companion_gunner,
     "a local-player disabling attacker must override normal companion targeting")
 disabling_unit = nil
 disabling_type = "none"
+
+do
+local function companion_step(t)
+    hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, t, math.floor(t * 10))
+end
+HEALTH_ALIVE[companion_gunner] = false
+HEALTH_ALIVE[companion_hound] = false
+companion_step(7)
+HEALTH_ALIVE[companion_hound] = true
+units[companion_hound].position = Vector3(8, 20, 0)
+hooks["HealthExtension.init"](nil, nil, companion_hound)
+camera_rotation = Vector3(0, -1, 0)
+local orders_before_look = #companion_orders
+companion_step(8)
+camera_rotation = Vector3.normalize(Vector3(12, 20, 0.84))
+companion_step(8.5)
+assert(#companion_orders == orders_before_look,
+    "companion orders must stay inside the area the server accepts around the player's aim")
+look_at(companion_hound)
+companion_step(9)
+assert(#companion_orders == orders_before_look + 1
+    and companion_orders[#companion_orders].target == companion_hound,
+    "looking at the enemy should issue the order without waiting out a rejected one")
+
+local function reorder_hound(t, tags)
+    HEALTH_ALIVE[companion_hound] = false
+    companion_step(t)
+    HEALTH_ALIVE[companion_hound] = true
+    smart_tags.by_id, smart_tags.by_unit, smart_tags.interactions = {}, {}, {}
+    for id, tag in ipairs(tags) do smart_tags.add(id, tag[1], companion_hound, tag[2]) end
+    local orders = #companion_orders
+    companion_step(t + 0.5)
+    return #companion_orders - orders, smart_tags.interactions
+end
+local new_orders, interactions = reorder_hound(10, { { player_unit, "enemy_over_here" } })
+assert(new_orders == 0 and #interactions == 1 and interactions[1].is_double_tag == true,
+    "an order should replace the player's own threat tag")
+new_orders, interactions = reorder_hound(11, { { player_unit, "enemy_companion_target" } })
+assert(new_orders == 0 and #interactions == 0,
+    "an active companion order must not be repeated, because that cancels it")
+new_orders, interactions = reorder_hound(12, { { {}, "enemy_over_here" } })
+assert(new_orders == 1 and #interactions == 0,
+    "a teammate's tag must not block the order")
+new_orders = reorder_hound(13, {
+    { {}, "enemy_over_here" }, { {}, "enemy_over_here" },
+    { {}, "enemy_over_here" }, { {}, "enemy_over_here" },
+})
+assert(new_orders == 0, "an enemy that already holds every tag slot cannot take an order")
+smart_tags.by_id, smart_tags.by_unit, smart_tags.interactions = {}, {}, {}
+HEALTH_ALIVE[companion_hound] = false
+companion_step(6.3)
+camera_rotation = smart_tags.saved_camera
+end
 
 for target_unit in pairs(units) do HEALTH_ALIVE[target_unit] = false end
 trapper = {}
@@ -2365,7 +2535,7 @@ hooks["PlayerUnitFirstPersonExtension.fixed_update"](
     first_person_extension, player_unit, 0.1, 25.0, 250
 )
 hooks["FxSystem.rpc_start_template_effect"](
-    {}, 0, 0, 601, unit_ids[multiplayer_grenadier]
+    {}, 0, 1, 0, 601, unit_ids[multiplayer_grenadier]
 )
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](
     first_person_extension, player_unit, 0.1, 25.3, 253
@@ -2508,6 +2678,42 @@ input_handler._frame = 302
 parse_network_input(62)
 assert(network_input_cache[3][62] == true and network_input_cache[2][62] == true,
     "Guard Brain should send the push attack only after block is established")
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 31.2, 312
+)
+assert(mod.get_hud_status_rows()[4].state == "PUSH",
+    "Guard Brain should expose its queued push before threat arbitration")
+guard_interrupt_unit = {}
+hooks["BtSniperShootAction._start_shooting"](
+    {}, guard_interrupt_unit, 31.21,
+    { perception_component = { target_unit = player_unit } }
+)
+input_handler._frame = 312
+parse_network_input(69)
+assert(network_input_cache[3][69] ~= true and network_input_cache[2][69] ~= true,
+    "an authoritative threat must cancel a source-less Guard Brain push")
+units[guard_units[1]].position = Vector3(2, 0, 0)
+units[guard_units[2]].position = Vector3(1.732, 1, 0)
+units[guard_units[3]].position = Vector3(-1, 1.732, 0)
+camera_rotation = Vector3(1, 0, 0)
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 32, 320
+)
+input_handler._frame = 320
+parse_network_input(67)
+assert(network_input_cache[3][67] ~= true,
+    "Guard Brain should preserve a safe retreat in the reference formation")
+units[guard_units[1]].position = Vector3(1.732, 1, 0)
+units[guard_units[2]].position = Vector3(1, 1.732, 0)
+units[guard_units[3]].position = Vector3(-1.732, 1, 0)
+camera_rotation = Vector3.normalize(Vector3(1.732, 1, 0))
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 33, 330
+)
+input_handler._frame = 330
+parse_network_input(68)
+assert(network_input_cache[3][68] ~= true,
+    "Guard Brain geometry must rotate with the player instead of world axes")
 for i = 1, #guard_units do HEALTH_ALIVE[guard_units[i]] = false end
 settings.enable_resource_governor = true
 settings.enable_auto_vent = true
@@ -2552,6 +2758,18 @@ end)
 assert(outline_watchdog_ok,
     "outline watchdog should survive system teardown: " .. tostring(outline_watchdog_error))
 
+saved_health_alive, saved_alive = HEALTH_ALIVE, ALIVE
+HEALTH_ALIVE, ALIVE = nil, nil
+lifecycle_tables_ok, lifecycle_tables_error = pcall(function()
+    for frame = 1, 60 do
+        hooks["HudElementWorldMarkers.update"]({}, 0.016, 42 + frame * 0.016)
+    end
+end)
+HEALTH_ALIVE, ALIVE = saved_health_alive, saved_alive
+assert(lifecycle_tables_ok,
+    "the HUD watchdog must fail closed while lifecycle tables are unavailable: "
+        .. tostring(lifecycle_tables_error))
+
 local lifecycle_unit = {}
 units[lifecycle_unit] = {
     breed_data = {
@@ -2565,9 +2783,10 @@ units[lifecycle_unit] = {
 HEALTH_ALIVE[lifecycle_unit] = true
 preexisting_units[lifecycle_unit] = true
 local removed_outlines = 0
+local added_outline_slot
 current_outline_system = {
     has_outline = function() return false end,
-    add_outline = function() end,
+    add_outline = function(_, _, slot) added_outline_slot = slot end,
     remove_outline = function() removed_outlines = removed_outlines + 1 end,
 }
 hooks["OutlineSystem.init"](current_outline_system)
@@ -2581,10 +2800,57 @@ local lifecycle_aim_marker = { remove = false }
 lifecycle_threat_marker = { remove = false }
 mod.marker_refs[lifecycle_unit] = lifecycle_marker
 mod.aim_marker_ref = lifecycle_aim_marker
+settings.enable_outlines = false
+mod.on_setting_changed("enable_outlines")
+assert(not lifecycle_marker.remove,
+    "changing outlines must not destroy an unrelated nameplate")
+added_outline_slot = nil
+settings.enable_outlines = true
+mod.on_setting_changed("enable_outlines")
+assert(added_outline_slot == "special_target",
+    "re-enabling outlines must pass the tracked enemy category to Darktide")
 mod.on_disabled()
 assert(not mod.enabled and lifecycle_marker.remove and lifecycle_aim_marker.remove
     and removed_outlines > 0,
     "disabling the mod should remove every owned marker and outline")
+
+held_action = "action_one_hold"
+input_values.action_one_hold = true
+input_values.action_one_pressed = false
+orientation.yaw, orientation.pitch = 0, 0
+camera_rotation = Vector3.normalize(Vector3(3, 15, 1))
+disabled_recoil_calls = recoil_calls
+disabled_spread_calls = randomized_spread_calls
+mod.rapid_fire_held(true)
+hooks["BtShootNetAction._start_shooting"]({}, lifecycle_unit, {
+    perception_component = { target_unit = player_unit },
+})
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 41, 410
+)
+parse_network_input(64)
+_, disabled_threat = mod.get_hud_threats()
+assert(recoil_api.action_handler._calculate_time_scale(
+    { _unit = player_unit }, { kind = "reload_state" }
+) == 1 and recoil_api.action_handler._calculate_time_scale(
+    { _unit = player_unit }, { kind = "shoot_hit_scan" }
+) == 1, "disabled BallHammer must preserve native action timing")
+assert(recoil_api.action_shoot._fire_rate_settings({ _player_unit = player_unit }).fire_time == 0.2,
+    "disabled BallHammer must preserve native fire-rate settings")
+disabled_spread = CLASS.PlayerUnitWeaponSpreadExtension.randomized_spread(
+    { _unit = player_unit }, rotation
+)
+recoil_api.add_recoil(0, nil, nil, nil, nil, nil, nil, nil, player_unit)
+assert(disabled_spread.spread == rotation and randomized_spread_calls == disabled_spread_calls + 1,
+    "disabled BallHammer must preserve native spread")
+assert(recoil_calls == disabled_recoil_calls + 1,
+    "disabled BallHammer must preserve native recoil")
+assert(network_input_cache[2][64] ~= true and orientation.yaw == 0 and orientation.pitch == 0,
+    "disabled BallHammer must not synthesize input or aim")
+assert(disabled_threat == nil,
+    "disabled BallHammer must not repopulate transient threat state")
+input_values.action_one_hold = false
+held_action = nil
 
 table.clear(marker_events)
 table.clear(aim_marker_events)
@@ -2592,8 +2858,387 @@ mod.on_enabled()
 assert(mod.enabled and live_world_markers._marker_templates.ballhammer_marker
     and live_world_markers._marker_templates.ballhammer_aim_marker,
     "re-enabling should rebind templates to the already-live HUD")
+assert(recoil_api.action_handler._calculate_time_scale(
+    { _unit = player_unit }, { kind = "shoot_hit_scan" }
+) == 1, "re-enabling must discard bind state received while disabled")
 assert(aim_marker_events[1] and marker_events[1] and marker_events[1].unit == lifecycle_unit,
     "re-enabling should recreate the preview and rediscover live enemies")
+
+hooks["BtSniperShootAction._start_shooting"](
+    {}, lifecycle_unit, 42, { perception_component = { target_unit = player_unit } }
+)
+hooks["BtMutantChargerChargeAction._start_charging"](
+    {}, lifecycle_unit, { perception_component = { target_unit = player_unit } }, {}, 41.9
+)
+_, rollback_threat = mod.get_hud_threats()
+assert(rollback_threat and rollback_threat.kind == "mutant",
+    "a post-rollback threat must not be discarded by forward-time deduplication")
+
+mod.on_disabled()
+mod.on_enabled()
+settings.enable_threat_reactions = true
+mod.on_setting_changed("enable_threat_reactions")
+hooks["BtShootNetAction._start_shooting"]({}, lifecycle_unit, {
+    perception_component = { target_unit = player_unit },
+})
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 0.15, 2
+)
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 0.26, 3
+)
+replacement_threat_unit = {}
+hooks["BtSniperShootAction._start_shooting"](
+    {}, replacement_threat_unit, 0.27,
+    { perception_component = { target_unit = player_unit } }
+)
+input_values.action_one_hold = false
+input_handler._frame = 3
+parse_network_input(65)
+assert(network_input_cache[6][65] ~= true,
+    "a new authoritative threat must cancel an expired source's queued dodge")
+
+mod.on_disabled()
+mod.on_enabled()
+repeating_hound = {}
+units[repeating_hound] = {
+    breed_data = {
+        name = "chaos_hound",
+        base_height = 1.2,
+        smart_tag_target_type = "breed",
+        tags = { minion = true, special = true },
+    },
+    position = Vector3(0, 8, 0),
+}
+HEALTH_ALIVE[repeating_hound] = true
+BLACKBOARDS[repeating_hound] = {
+    pounce = { started_leap = true, target_unit = player_unit },
+    perception = { target_unit = player_unit },
+}
+hooks["HealthExtension.init"](nil, nil, repeating_hound)
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 1, 10
+)
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 1.5, 15
+)
+_, repeated_hound_threat = mod.get_hud_threats()
+assert(repeated_hound_threat == nil,
+    "one sustained hound leap must arm only one threat window")
+player_alive = false
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 1.51, 16
+)
+player_alive = true
+input_handler._frame = 16
+parse_network_input(66)
+assert(network_input_cache[6][66] ~= true,
+    "a dead-player transition must clear queued runtime actions")
+
+HEALTH_ALIVE[repeating_hound] = false
+BLACKBOARDS[repeating_hound] = nil
+settings.aim_activation = "off"
+settings.trigger_activation = "off"
+settings.enable_guard_brain = false
+settings.enable_resource_governor = false
+settings.enable_auto_vent = false
+mod.on_setting_changed("aim_activation")
+mod.on_setting_changed("trigger_activation")
+mod.on_setting_changed("enable_guard_brain")
+mod.on_setting_changed("enable_resource_governor")
+mod.on_setting_changed("enable_auto_vent")
+weapon_template_lookups = 0
+replicated_field_checks = 0
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 2, 20
+)
+assert(weapon_template_lookups == 0 and replicated_field_checks == 0,
+    "an idle fixed tick must skip disabled weapon and replicated-target work")
+settings.enable_resource_governor = true
+mod.on_setting_changed("enable_resource_governor")
+weapon_template_lookups = 0
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 2.1, 21
+)
+assert(weapon_template_lookups == 1,
+    "the resource governor must reuse one weapon context per fixed tick")
+
+settings.enable_resource_governor = false
+settings.enable_aim_director = true
+settings.aim_activation = "right_mouse"
+mod.on_setting_changed("enable_resource_governor")
+mod.on_setting_changed("enable_aim_director")
+mod.on_setting_changed("aim_activation")
+director_positions[directed_target] = {
+    head = Vector3(2, 20, 1.8),
+    torso = Vector3(0, 20, 1),
+}
+director_actor = { unit = directed_target, hit_zone = "torso" }
+weapon_action_component.template.actions = { action_shoot_hip = {} }
+HEALTH_ALIVE[directed_target] = true
+held_action = "action_two_hold"
+weapon_template_lookups = 0
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 2.2, 22
+)
+assert(weapon_template_lookups == 1,
+    "Armor Director must resolve the local weapon profile once per target scan")
+held_action = nil
+
+-- A function keeps these locals out of the main chunk's limit of 200.
+function target_and_novitiate_checks()
+    local step_t, step_frame = 40, 400
+    local function step()
+        step_t, step_frame = step_t + 0.5, step_frame + 5
+        hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+            first_person_extension, player_unit, 0.1, step_t, step_frame
+        )
+    end
+    local function set(key, value)
+        settings[key] = value
+        mod.on_setting_changed(key)
+    end
+    local function aim_from(position)
+        held_action = nil
+        step()
+        camera_rotation = Vector3.normalize(position)
+        orientation.yaw, orientation.pitch = 0, 0
+        held_action = "action_two_hold"
+        step()
+        return orientation.yaw ~= 0 or orientation.pitch ~= 0
+    end
+    local function enemy(breed, position)
+        local unit = {}
+        breed.base_height = breed.base_height or 1.8
+        units[unit] = { breed_data = breed, position = position, nodes = { j_head = position } }
+        HEALTH_ALIVE[unit] = true
+        hooks["HealthExtension.init"](nil, nil, unit)
+        return unit
+    end
+    for unit in pairs(units) do HEALTH_ALIVE[unit] = false end
+    director_actor, static_occluded = nil, false
+    set("enable_aim_director", false)
+    set("aim_fov", 30)
+    set("aim_activation", "right_mouse")
+    wielded_slot = "slot_secondary"
+    weapon_action_component.template.actions = nil
+
+    -- Things that are not enemies.
+    local spot = Vector3(4, 12, 1)
+    for _, breed in ipairs({
+        { name = "nurgle_flies", is_untargetable = true, tags = { minion = true } },
+        { name = "sand_vortex", is_untargetable = true, tags = { minion = true } },
+        { name = "attack_valkyrie", faction_name = "imperium", tags = { minion = true } },
+        { name = "companion_dog", faction_name = "imperium", tags = { companion = true } },
+    }) do
+        local unit = enemy(breed, spot)
+        assert(not mod.get_unit_data(unit) and not aim_from(spot),
+            breed.name .. " must never be marked or aimed at")
+        HEALTH_ALIVE[unit] = false
+    end
+    local real = enemy({
+        name = "renegade_sniper", faction_name = "chaos", tags = { minion = true, special = true },
+        smart_tag_target_type = "breed",
+    }, spot)
+    assert(aim_from(spot), "a real enemy in the same spot should still be aimed at")
+
+    -- Occlusion.
+    static_occluded = true
+    assert(not aim_from(spot), "aim must not lock through geometry the game treats as cover")
+    static_occluded = false
+
+    -- Zones that cannot be hit reliably, and hitboxes that report an old position.
+    set("enable_aim_director", true)
+    weapon_action_component.template.actions = { action_shoot_hip = {} }
+    director_positions[real] = { afro = spot, tongue = spot }
+    units[real].breed_data.hit_zones = { { name = "afro" }, { name = "tongue" } }
+    director_profile = { name = "ballhammer_phantom_profile", targets = { {} } }
+    units[real].breed_data.hit_zones[3] = { name = "torso" }
+    director_positions[real].torso = Vector3(4, 12, 0.5)
+    assert(aim_from(spot), "the director should still aim at the body")
+    local _, aimed = mod.get_aim_preview()
+    local x, _, z = Vector3.to_elements(aimed)
+    assert(x == 4 and z == 0.5,
+        "the director must use the skeleton and skip the near-miss volume and tongue")
+
+    -- Blessed crossbow bolts use their own damage.
+    local blessed = {}
+    weapon_action_component.template.actions.action_shoot_hip.fire_special_configuration = blessed
+    aim_from(spot)
+    assert(last_damage_action.fire_configuration ~= blessed,
+        "a normal bolt should use the normal damage profile")
+    bolt_blessed = true
+    aim_from(spot)
+    assert(last_damage_action.fire_configuration == blessed,
+        "a blessed bolt should be scored with its own damage profile")
+    bolt_blessed = false
+    set("enable_aim_director", false)
+
+    -- Range caps. The quick-throw grenade action is on every weapon and must not lift the cap.
+    local quick_throw = { kind = "spawn_projectile" }
+    local function weapon(actions, inputs)
+        actions.grenade_ability_quick_flash_grenade = quick_throw
+        weapon_action_component.template = { actions = actions, action_inputs = inputs or {} }
+    end
+    weapon({ action_shoot = { kind = "shoot_beam", fire_configuration = { beam_template = { range = 10 } } } })
+    assert(not aim_from(spot), "aim should ignore enemies beyond a beam's range")
+    weapon({ action_shoot = { kind = "shoot_beam", fire_configuration = { beam_template = { range = 20 } } } })
+    assert(aim_from(spot), "aim should take enemies inside a beam's range")
+    flame_range = 6
+    weapon({ action_shoot = { kind = "flamer_gas" } })
+    assert(not aim_from(spot), "aim should respect the live flame length")
+    flame_range = 22
+    assert(aim_from(spot), "aim should follow the flame as it grows")
+    weapon({ action_shoot = { kind = "shoot_projectile" } })
+    assert(aim_from(spot), "projectile weapons should keep the configured distance")
+
+    -- A windup uses the longest swing it can lead to, not the short template box.
+    wielded_slot = "slot_primary"
+    HEALTH_ALIVE[real] = false
+    local reachable = enemy({ name = "renegade_sniper", faction_name = "chaos",
+        tags = { minion = true, special = true } }, Vector3(1, 2.4, 0))
+    weapon({
+        action_windup = { kind = "windup" },
+        action_left_light_1 = { kind = "sweep", weapon_box = { 0.1, 0.1, 1.2 }, range_mod = 1.25 },
+    })
+    weapon_action_component.template.weapon_box = { 0.1, 0.1, 0.7 }
+    weapon_action_component.current_action_name = "action_windup"
+    set("aim_activation", "left_mouse")
+    held_action = nil
+    step()
+    camera_rotation = Vector3.normalize(Vector3(1, 2.4, 0))
+    orientation.yaw, orientation.pitch = 0, 0
+    held_action = "action_one_hold"
+    step()
+    assert(orientation.yaw ~= 0, "melee windup should aim at enemies the swing can reach")
+    held_action = nil
+    set("aim_activation", "right_mouse")
+    HEALTH_ALIVE[reachable], HEALTH_ALIVE[real] = false, true
+    weapon_action_component.current_action_name = "action_shoot_hip"
+    wielded_slot = "slot_secondary"
+
+    -- Flames and beams keep their native timing under Rapid Fire.
+    mod.rapid_fire_held(true)
+    for _, kind in ipairs({ "shoot_beam", "flamer_gas", "flamer_gas_burst" }) do
+        assert(recoil_api.action_shoot._fire_rate_settings({
+            _player_unit = player_unit, _action_settings = { kind = kind },
+        }).auto_fire_time == 0.1, "rapid fire must leave " .. kind .. " alone")
+    end
+    assert(recoil_api.action_handler._calculate_time_scale(
+        { _unit = player_unit }, { kind = "shoot_beam" }
+    ) == 1, "rapid fire must not shorten a beam")
+    mod.rapid_fire_held(false)
+
+    -- Syringe and whip.
+    wielded_slot = "slot_grenade_ability"
+    weapon({}, { aim_pressed = {} })
+    weapon_action_component.template_name = "dauntless_syringe"
+    assert(not aim_from(spot), "aim must not pull the healing syringe off a teammate")
+    weapon_action_component.template_name = "dauntless_whip"
+    weapon_action_component.current_action_name = "action_aim_left"
+    local near = enemy({ name = "chaos_poxwalker", faction_name = "chaos",
+        tags = { minion = true, horde = true } }, Vector3(1, 4, 1))
+    HEALTH_ALIVE[real] = false
+    local function whip()
+        held_action = nil
+        camera_rotation = Vector3.normalize(units[near].position)
+        orientation.yaw, orientation.pitch = 0, 0
+        step()
+        return orientation.yaw ~= 0
+    end
+    assert(not whip(), "whip aim should be off by default")
+    set("enable_whip_aim", true)
+    assert(whip(), "whip aim should turn to a close enemy while the whip is raised")
+    weapon_action_component.current_action_name = "action_wield"
+    assert(not whip(), "whip aim should only run while the whip is raised")
+    weapon_action_component.current_action_name = "action_aim_left"
+    units[near].position = Vector3(2, 8, 1)
+    units[near].nodes.j_head = units[near].position
+    assert(not whip(), "whip aim should ignore enemies beyond its reach")
+    set("enable_whip_aim", false)
+    HEALTH_ALIVE[near] = false
+
+    -- Generated clicks.
+    local slot_data = ScriptUnit.has_extension(player_unit, "unit_data_system")
+    weapon({}, { aim_released = {} })
+    weapon_action_component.template_name = "dauntless_banner"
+    assert(not mod._can_generate_fire(slot_data), "triggerbot must not place or throw abilities")
+    weapon({}, { shoot_pressed = {} })
+    weapon_action_component.template_name = "psyker_throwing_knives"
+    assert(mod._can_generate_fire(slot_data), "triggerbot should keep working with Psyker blitzes")
+    weapon_action_component.template_name = "dauntless_syringe"
+    assert(not mod._can_generate_fire(slot_data), "triggerbot must not fire the syringe")
+    wielded_slot = "slot_unarmed"
+    assert(not mod._can_generate_fire(slot_data), "triggerbot needs a weapon in hand")
+    wielded_slot = "slot_secondary"
+    assert(mod._can_generate_fire(slot_data), "triggerbot should fire ranged weapons")
+    weapon_action_component.template_name = nil
+    weapon_action_component.current_action_name = "action_shoot_hip"
+
+    -- Marking.
+    HEALTH_ALIVE[real] = true
+    camera_rotation = Vector3.normalize(spot + Vector3(0, 0, 1))
+    novitiate.active = true
+    set("enable_companion_target", false)
+    smart_tags.by_id, smart_tags.by_unit = {}, {}
+    local function marks()
+        local before = #companion_orders
+        step()
+        step()
+        step()
+        return #companion_orders - before
+    end
+    assert(marks() == 0, "auto-mark should be off by default")
+    set("enable_novitiate_mark", true)
+    set("novitiate_mark_reserve", 80)
+    assert(marks() == 0, "auto-mark must keep the configured Faith")
+    set("novitiate_mark_reserve", 20)
+    novitiate.archetype = "veteran"
+    assert(marks() == 0, "auto-mark is only for the Sister Novitiate")
+    novitiate.archetype, novitiate.cost = "dauntless", 0
+    assert(marks() == 0, "auto-mark needs a mark talent")
+    novitiate.cost, novitiate.tag = 25, "enemy_over_here"
+    assert(marks() == 0, "auto-mark must not send plain pings")
+    novitiate.tag = "dauntless_enemy_companion_target"
+    static_occluded = true
+    assert(marks() == 0, "auto-mark needs line of sight")
+    static_occluded = false
+    local set_tag = smart_tags.system.set_contextual_unit_tag
+    smart_tags.system.set_contextual_unit_tag = function(self, tagger, target, double)
+        set_tag(self, tagger, target, double)
+        smart_tags.add(9001 + #companion_orders, tagger, target, novitiate.tag)
+    end
+    assert(marks() == 1 and companion_orders[#companion_orders].target == real,
+        "auto-mark should mark once and leave a live mark alone")
+    local second = enemy({
+        name = "chaos_hound", faction_name = "chaos", tags = { minion = true, special = true },
+        smart_tag_target_type = "breed",
+    }, spot)
+    assert(marks() == 0, "auto-mark must not replace a mark that is still alive")
+    HEALTH_ALIVE[real] = false
+    assert(marks() == 1 and companion_orders[#companion_orders].target == second,
+        "auto-mark should move on once the marked enemy dies")
+    HEALTH_ALIVE[second] = false
+    smart_tags.system.set_contextual_unit_tag = set_tag
+    set("enable_novitiate_mark", false)
+
+    -- Diagnostic log of each new lock.
+    local logged = {}
+    mod.info = function(_, message) logged[#logged + 1] = tostring(message) end
+    set("enable_survival_debug", true)
+    HEALTH_ALIVE[real] = true
+    aim_from(spot)
+    step()
+    local locks = 0
+    for i = 1, #logged do
+        if logged[i]:find("Aim lock aim breed=renegade_sniper", 1, true) then locks = locks + 1 end
+    end
+    assert(locks == 1, "diagnostic logging should record each new lock once")
+    set("enable_survival_debug", false)
+    HEALTH_ALIVE[real] = false
+    held_action = nil
+end
+target_and_novitiate_checks()
 
 local unload_marker = { remove = false }
 local unload_aim_marker = { remove = false }

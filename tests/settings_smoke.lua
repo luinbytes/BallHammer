@@ -23,9 +23,10 @@ local widgets = {
     categories[3].sub_widgets[1], categories[3].sub_widgets[2],
     categories[3].sub_widgets[3], categories[4].sub_widgets[1],
     categories[4].sub_widgets[2], categories[1].sub_widgets[3],
+    categories[4].sub_widgets[3],
 }
 
-assert(#widgets == 12, "menu should expose all combat and tactical HUD sections")
+assert(#widgets == 13, "menu should expose all combat, class and tactical HUD sections")
 assert(widgets[1].setting_id == "esp_settings", "ESP should be the first section")
 assert(widgets[2].setting_id == "pickup_settings", "Pickup ESP should follow enemy ESP")
 assert(widgets[3].setting_id == "aimbot_settings", "Aimbot should follow ESP sections")
@@ -38,6 +39,14 @@ assert(widgets[9].setting_id == "governor_settings", "Resource governor should f
 assert(widgets[10].setting_id == "weapon_settings", "Weapon should follow survival controls")
 assert(widgets[11].setting_id == "companion_settings", "Companion should be the final section")
 assert(widgets[12].setting_id == "hud_settings", "Tactical HUD should follow gameplay controls")
+assert(widgets[13].setting_id == "novitiate_settings"
+    and widgets[13].sub_widgets[1].setting_id == "enable_whip_aim"
+    and widgets[13].sub_widgets[1].default_value == false
+    and widgets[13].sub_widgets[2].setting_id == "enable_novitiate_mark"
+    and widgets[13].sub_widgets[2].default_value == false
+    and widgets[13].sub_widgets[2].sub_widgets[1].setting_id == "novitiate_mark_reserve"
+    and widgets[13].sub_widgets[2].sub_widgets[1].default_value == 20,
+    "Sister Novitiate options should be opt-in and keep some Faith by default")
 
 assert(widgets[2].sub_widgets[1].setting_id == "enable_pickup_esp"
     and widgets[2].sub_widgets[1].default_value == true,
@@ -176,8 +185,9 @@ assert(widgets[10].sub_widgets[5].setting_id == "enable_no_recoil"
 assert(widgets[10].sub_widgets[6].setting_id == "enable_no_spread"
     and widgets[10].sub_widgets[6].default_value == false,
     "spread suppression should have an independent weapon toggle")
-assert(widgets[11].sub_widgets[1].setting_id == "enable_companion_target",
-    "companion auto-target should have an independent toggle")
+assert(widgets[11].sub_widgets[1].setting_id == "enable_companion_target"
+    and widgets[11].sub_widgets[1].default_value == false,
+    "companion auto-target should have an independent opt-in toggle")
 assert(widgets[11].sub_widgets[2].setting_id == "companion_distance",
     "companion auto-target should expose a range limit")
 assert(widgets[11].sub_widgets[3].setting_id == "enable_auto_whistle"
@@ -198,6 +208,9 @@ assert(widgets[12].sub_widgets[4].setting_id == "show_player_list"
     "squad list should be visible by default")
 assert(widgets[12].sub_widgets[5].setting_id == "hud_opacity",
     "tactical HUD should expose one shared opacity control")
+assert(widgets[12].sub_widgets[6].setting_id == "enable_ui_motion"
+    and widgets[12].sub_widgets[6].default_value == true,
+    "tactical HUD should expose an opt-out for animated transitions")
 
 local function check_localization(widget)
     assert(localization[widget.setting_id], "missing setting localization: " .. widget.setting_id)
