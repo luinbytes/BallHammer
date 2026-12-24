@@ -69,3 +69,7 @@ for test in tests/*_smoke.lua; do lua "$test" || exit 1; done
 bash tests/runtime_compile_smoke.sh
 find scripts -name '*.lua' -print0 | xargs -0 -n1 luac -p
 ```
+
+<p align="center">
+  <a href="https://luinbytes.dev"><img src=".github/luinbytes-88x31.gif" width="88" height="31" alt="luinbytes.dev"></a>
+</p>
