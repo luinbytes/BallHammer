@@ -276,7 +276,9 @@ local mod = {
             return handler(original, ...)
         end
     end,
+    -- DMF runs the callback again each time the game requires the file.
     hook_require = function(_, path, callback)
+        callback(require(path))
         callback(require(path))
     end,
 }

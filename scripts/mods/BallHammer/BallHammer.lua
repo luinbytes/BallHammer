@@ -2538,42 +2538,49 @@ mod:hook_safe("ActionInputParser", "mispredict_happened", function(self)
     end
 end)
 
-mod:hook_require("scripts/utilities/action/action_handler", function(action_handler)
-    mod:hook(action_handler, "_calculate_time_scale", function(func, self, action_settings)
-        local time_scale = func(self, action_settings)
-        if not mod._runtime_active() then return time_scale end
-        local player = Managers.player and Managers.player:local_player(1)
-        if not player or self._unit ~= player.player_unit then return time_scale end
-        local kind = action_settings and action_settings.kind
-        if mod._rapid_fire_active and kind and kind:find("^shoot") then
-            return time_scale * mod._rapid_fire_speed
-        end
-        if mod._quick_reload_enabled and (kind == "reload_state" or kind == "reload_shotgun") then
-            return time_scale * mod._quick_reload_speed
-        end
-        return time_scale
+-- DMF calls back on every later require of the file, even for a table it already
+-- passed in, so remember which tables are hooked to avoid rehook warnings.
+function mod._hook_required_file(path, method, handler)
+    local hooked = {}
+    mod:hook_require(path, function(instance)
+        if hooked[instance] then return end
+        hooked[instance] = true
+        mod:hook(instance, method, handler)
     end)
+end
+
+mod._hook_required_file("scripts/utilities/action/action_handler", "_calculate_time_scale", function(func, self, action_settings)
+    local time_scale = func(self, action_settings)
+    if not mod._runtime_active() then return time_scale end
+    local player = Managers.player and Managers.player:local_player(1)
+    if not player or self._unit ~= player.player_unit then return time_scale end
+    local kind = action_settings and action_settings.kind
+    if mod._rapid_fire_active and kind and kind:find("^shoot") then
+        return time_scale * mod._rapid_fire_speed
+    end
+    if mod._quick_reload_enabled and (kind == "reload_state" or kind == "reload_shotgun") then
+        return time_scale * mod._quick_reload_speed
+    end
+    return time_scale
 end)
 
-mod:hook_require("scripts/extension_systems/weapon/actions/action_shoot", function(action_shoot)
-    mod:hook(action_shoot, "_fire_rate_settings", function(func, self)
-        local settings = func(self)
-        if not mod._runtime_active() then return settings end
-        local player = Managers.player and Managers.player:local_player(1)
-        if not mod._rapid_fire_active
-            or not player or self._player_unit ~= player.player_unit then
-            return settings
-        end
-        local rapid_settings = {}
-        for key, value in pairs(settings) do rapid_settings[key] = value end
-        if rapid_settings.fire_time then
-            rapid_settings.fire_time = rapid_settings.fire_time / mod._rapid_fire_speed
-        end
-        if rapid_settings.auto_fire_time then
-            rapid_settings.auto_fire_time = rapid_settings.auto_fire_time / mod._rapid_fire_speed
-        end
-        return rapid_settings
-    end)
+mod._hook_required_file("scripts/extension_systems/weapon/actions/action_shoot", "_fire_rate_settings", function(func, self)
+    local settings = func(self)
+    if not mod._runtime_active() then return settings end
+    local player = Managers.player and Managers.player:local_player(1)
+    if not mod._rapid_fire_active
+        or not player or self._player_unit ~= player.player_unit then
+        return settings
+    end
+    local rapid_settings = {}
+    for key, value in pairs(settings) do rapid_settings[key] = value end
+    if rapid_settings.fire_time then
+        rapid_settings.fire_time = rapid_settings.fire_time / mod._rapid_fire_speed
+    end
+    if rapid_settings.auto_fire_time then
+        rapid_settings.auto_fire_time = rapid_settings.auto_fire_time / mod._rapid_fire_speed
+    end
+    return rapid_settings
 end)
 
 local function suppress_local_spread(self)
