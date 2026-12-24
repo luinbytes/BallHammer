@@ -1168,12 +1168,48 @@ local function player_camera_position(player, fallback)
     return position_ok and native_vector(position) or fallback
 end
 
+-- The server drops a tag unless the player looks at its target (smart_tag_system.lua,
+-- _tagger_is_looking_at_target). Ordering outside that area only starts a pointless wait.
+mod._can_order_target = function(first_person, position, height)
+    local offset = position - first_person.position
+    local x, y = Vector3.to_elements(offset)
+    if x * x + y * y < 9 then return true end
+    local radius = math.max(1, Vector3.length(offset) * 0.052)
+    local aim_offset = offset + Vector3(0, 0, height * 0.6)
+    local along = Vector3.dot(aim_offset, Quaternion.forward(first_person.rotation))
+    local distance = Vector3.length(aim_offset)
+    return along > 0 and distance * distance - along * along <= radius * radius
+end
+
+-- Follows HudElementSmartTagging: replace the player's own tag first, then add a new one.
+mod._send_companion_order = function(smart_tag_system, player_unit, target)
+    local target_extension = ScriptUnit.has_extension(target, "smart_tag_system")
+    local template = target_extension
+        and target_extension:contextual_tag_template(player_unit, true)
+    if not template then return false end
+    local tag_ids = smart_tag_system:unit_tag_ids(target)
+    for i = 1, tag_ids and #tag_ids or 0 do
+        local tag = smart_tag_system:tag_by_id(tag_ids[i])
+        if tag and tag:tagger_unit() == player_unit then
+            -- Sending the same order twice cancels it.
+            if tag:template().name == template.name then return true end
+            if smart_tag_system:trigger_tag_interaction(tag_ids[i], player_unit, target, true) then
+                return true
+            end
+        end
+    end
+    if not target_extension:can_add_tag() then return false end
+    smart_tag_system:set_contextual_unit_tag(player_unit, target, true)
+    return true
+end
+
 local function order_companion_target(player_unit, spawner, target, t, wait_time)
     local extension_manager = Managers.state and Managers.state.extension
     local smart_tag_system = extension_manager and extension_manager:system("smart_tag_system")
-    if not smart_tag_system then return false end
-
-    smart_tag_system:set_contextual_unit_tag(player_unit, target, "companion_order")
+    if not smart_tag_system
+        or not mod._send_companion_order(smart_tag_system, player_unit, target) then
+        return false
+    end
     table.clear(companion_attackers)
     local companions = spawner:companion_units()
     for i = 1, companions and #companions or 0 do
@@ -1185,7 +1221,7 @@ local function order_companion_target(player_unit, spawner, target, t, wait_time
     return true
 end
 
-local function update_companion_target(player_unit, origin, physics_world, t)
+local function update_companion_target(player_unit, first_person, origin, physics_world, t)
     if t < companion_next_scan_t - 1 then
         companion_target = nil
         companion_next_scan_t = 0
@@ -1209,7 +1245,7 @@ local function update_companion_target(player_unit, origin, physics_world, t)
         auto_whistle_used_target = nil
     end
     local spawner = ScriptUnit.has_extension(player_unit, "companion_spawner_system")
-    if not spawner or not spawner:companion_can_tag_order() then
+    if not spawner or not spawner:has_any_spawned_companions() then
         companion_target = nil
         companion_waiting_for_damage = false
         companion_wait_deadline_t = 0
@@ -1223,7 +1259,11 @@ local function update_companion_target(player_unit, origin, physics_world, t)
         and COMPANION_RESCUE_TYPES[disabled_state.disabling_type]
         and disabled_state.disabling_unit
     if disabling_unit and HEALTH_ALIVE and HEALTH_ALIVE[disabling_unit] then
-        if disabling_unit ~= companion_target then
+        local data = unit_data_map[disabling_unit]
+        if disabling_unit ~= companion_target and mod._can_order_target(
+            first_person, native_vector(Unit.world_position(disabling_unit, 1)),
+            data and data.base_height or 1.8
+        ) then
             order_companion_target(player_unit, spawner, disabling_unit, t, 3)
         end
         return
@@ -1236,7 +1276,8 @@ local function update_companion_target(player_unit, origin, physics_world, t)
     for unit, data in pairs(unit_data_map) do
         if data.companion_targetable and HEALTH_ALIVE and HEALTH_ALIVE[unit] then
             local body = native_vector(Unit.world_position(unit, 1))
-            if body then
+            if body and (unit == companion_target
+                or mod._can_order_target(first_person, body, data.base_height)) then
                 local target_position = body + Vector3(0, 0, data.base_height * 0.6)
                 local offset = target_position - origin
                 local distance = Vector3.length(offset)
@@ -2195,7 +2236,7 @@ mod:hook_safe("FxSystem", "rpc_trigger_wwise_event", function(
 end)
 
 mod:hook_safe("FxSystem", "rpc_start_template_effect", function(
-    self, channel_id, buffer_index, template_id, optional_unit_id
+    self, channel_id, handler_id, buffer_index, template_id, optional_unit_id
 )
     local template_name = NetworkLookup and NetworkLookup.effect_templates
         and NetworkLookup.effect_templates[template_id]
@@ -2620,7 +2661,7 @@ mod:hook_safe("PlayerUnitFirstPersonExtension", "fixed_update", function(self, u
 
     local physics_world = World.physics_world(self._world)
     local visibility_origin = player_camera_position(player, first_person.position)
-    update_companion_target(unit, visibility_origin, physics_world, t)
+    update_companion_target(unit, first_person, visibility_origin, physics_world, t)
     update_auto_whistle_from_companion_state(unit)
     update_survival(unit, first_person, t)
     mod._director_profile_resolved = false

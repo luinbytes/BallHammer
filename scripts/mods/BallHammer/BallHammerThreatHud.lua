@@ -31,6 +31,7 @@ local CLASS_NAMES = {
     adamant = "Arbites",
     broker = "Hive Scum",
     cryptic = "Skitarii",
+    dauntless = "Novitiate",
 }
 
 local function visible(content)

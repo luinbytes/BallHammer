@@ -329,6 +329,39 @@ local companion_can_order = false
 local companion_orders = {}
 local companion_unit = {}
 local companion_network_unit = {}
+-- Darktide 1.14 tags: a unit holds several tags, and repeating your own tag cancels it.
+smart_tags = { by_id = {}, by_unit = {}, interactions = {} }
+smart_tags.add = function(id, tagger, target, template_name)
+    smart_tags.by_id[id] = {
+        tagger_unit = function() return tagger end,
+        template = function() return { name = template_name } end,
+    }
+    smart_tags.by_unit[target] = smart_tags.by_unit[target] or {}
+    table.insert(smart_tags.by_unit[target], id)
+end
+smart_tags.system = {
+    unit_tag_ids = function(_, unit) return smart_tags.by_unit[unit] or {} end,
+    tag_by_id = function(_, id) return smart_tags.by_id[id] end,
+    trigger_tag_interaction = function(_, id, tagger, target, is_double_tag)
+        table.insert(smart_tags.interactions, {
+            id = id, tagger = tagger, target = target, is_double_tag = is_double_tag,
+        })
+        return true
+    end,
+    set_contextual_unit_tag = function(_, tagger, target, is_double_tag)
+        companion_orders[#companion_orders + 1] = {
+            tagger = tagger, target = target, is_double_tag = is_double_tag,
+        }
+    end,
+}
+smart_tags.extension = function(unit)
+    return {
+        contextual_tag_template = function(_, _, is_double_tag)
+            return { name = is_double_tag and "enemy_companion_target" or "enemy_over_here" }
+        end,
+        can_add_tag = function() return #(smart_tags.by_unit[unit] or {}) < 4 end,
+    }
+end
 local hud_camera_position = Vector3(0, 0, 0)
 RESOLUTION_LOOKUP = { height = 1080, scale = 1 }
 local whistle_equipped = false
@@ -450,15 +483,7 @@ Managers = {
                     return { socket_units = function() return luggable_socket_units end }
                 end
                 if name == "smart_tag_system" then
-                    return {
-                        set_contextual_unit_tag = function(_, tagger, target, alternate)
-                            companion_orders[#companion_orders + 1] = {
-                                tagger = tagger,
-                                target = target,
-                                alternate = alternate,
-                            }
-                        end,
-                    }
+                    return smart_tags.system
                 end
             end,
         },
@@ -491,7 +516,7 @@ ScriptUnit = {
         if unit == player_unit then
             if system == "companion_spawner_system" then
                 return companion_can_order and {
-                    companion_can_tag_order = function() return true end,
+                    has_any_spawned_companions = function() return true end,
                     companion_units = function() return { companion_unit } end,
                 } or nil
             end
@@ -560,6 +585,7 @@ ScriptUnit = {
         if system == "behavior_system" and units[unit].running_action then
             return { running_action = function() return units[unit].running_action end }
         end
+        if system == "smart_tag_system" then return smart_tags.extension(unit) end
         if system == "health_system" then
             return {
                 current_health_percent = function() return units[unit].health or 1 end,
@@ -1864,10 +1890,16 @@ mod.on_setting_changed("enable_companion_target")
 mod.on_setting_changed("companion_distance")
 companion_can_order = true
 held_action = nil
+smart_tags.saved_camera = camera_rotation
+function look_at(unit)
+    local x, y, z = Vector3.to_elements(units[unit].position)
+    camera_rotation = Vector3.normalize(Vector3(x, y, z + units[unit].breed_data.base_height * 0.6))
+end
+look_at(companion_gunner)
 local companion_yaw, companion_pitch = orientation.yaw, orientation.pitch
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 2.0, 20)
 assert(companion_orders[1] and companion_orders[1].tagger == player_unit and
-    companion_orders[1].target == companion_gunner and companion_orders[1].alternate == "companion_order",
+    companion_orders[1].target == companion_gunner and companion_orders[1].is_double_tag == true,
     "companion auto-target should issue the native order for the highest weighted special")
 assert(orientation.yaw == companion_yaw and orientation.pitch == companion_pitch,
     "companion targeting must not move the player's aim")
@@ -1926,10 +1958,12 @@ units[companion_gunner].position = Vector3(2, 5, 0)
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 3.6, 36)
 assert(#companion_orders == 2,
     "a fresh companion order should remain damage-gated during its travel window")
+look_at(companion_gunner)
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 6.21, 62)
 assert(companion_orders[3] and companion_orders[3].target == companion_gunner,
     "a rejected companion order should eventually release its distance-based wait")
 HEALTH_ALIVE[companion_gunner] = false
+look_at(companion_hound)
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 6.22, 63)
 assert(companion_orders[4] and companion_orders[4].target == companion_hound,
     "a dead commanded target should unlock an immediate replacement")
@@ -1969,12 +2003,70 @@ hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, pla
 assert(#companion_orders == orders_before_rescue,
     "Darktide's native-excluded netted state should not trigger a rescue override")
 disabling_type = "pounced"
+camera_rotation = Vector3(0, -1, 0)
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 6.29, 67)
+assert(#companion_orders == orders_before_rescue,
+    "a distant attacker behind the player cannot be ordered: the server rejects that tag")
+look_at(companion_gunner)
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 6.3, 67)
 assert(#companion_orders == orders_before_rescue + 1
     and companion_orders[#companion_orders].target == companion_gunner,
     "a local-player disabling attacker must override normal companion targeting")
 disabling_unit = nil
 disabling_type = "none"
+
+do
+local function companion_step(t)
+    hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, t, math.floor(t * 10))
+end
+HEALTH_ALIVE[companion_gunner] = false
+HEALTH_ALIVE[companion_hound] = false
+companion_step(7)
+HEALTH_ALIVE[companion_hound] = true
+units[companion_hound].position = Vector3(8, 20, 0)
+hooks["HealthExtension.init"](nil, nil, companion_hound)
+camera_rotation = Vector3(0, -1, 0)
+local orders_before_look = #companion_orders
+companion_step(8)
+camera_rotation = Vector3.normalize(Vector3(12, 20, 0.84))
+companion_step(8.5)
+assert(#companion_orders == orders_before_look,
+    "companion orders must stay inside the area the server accepts around the player's aim")
+look_at(companion_hound)
+companion_step(9)
+assert(#companion_orders == orders_before_look + 1
+    and companion_orders[#companion_orders].target == companion_hound,
+    "looking at the enemy should issue the order without waiting out a rejected one")
+
+local function reorder_hound(t, tags)
+    HEALTH_ALIVE[companion_hound] = false
+    companion_step(t)
+    HEALTH_ALIVE[companion_hound] = true
+    smart_tags.by_id, smart_tags.by_unit, smart_tags.interactions = {}, {}, {}
+    for id, tag in ipairs(tags) do smart_tags.add(id, tag[1], companion_hound, tag[2]) end
+    local orders = #companion_orders
+    companion_step(t + 0.5)
+    return #companion_orders - orders, smart_tags.interactions
+end
+local new_orders, interactions = reorder_hound(10, { { player_unit, "enemy_over_here" } })
+assert(new_orders == 0 and #interactions == 1 and interactions[1].is_double_tag == true,
+    "an order should replace the player's own threat tag")
+new_orders, interactions = reorder_hound(11, { { player_unit, "enemy_companion_target" } })
+assert(new_orders == 0 and #interactions == 0,
+    "an active companion order must not be repeated, because that cancels it")
+new_orders, interactions = reorder_hound(12, { { {}, "enemy_over_here" } })
+assert(new_orders == 1 and #interactions == 0,
+    "a teammate's tag must not block the order")
+new_orders = reorder_hound(13, {
+    { {}, "enemy_over_here" }, { {}, "enemy_over_here" },
+    { {}, "enemy_over_here" }, { {}, "enemy_over_here" },
+})
+assert(new_orders == 0, "an enemy that already holds every tag slot cannot take an order")
+smart_tags.by_id, smart_tags.by_unit, smart_tags.interactions = {}, {}, {}
+HEALTH_ALIVE[companion_hound] = false
+companion_step(6.3)
+camera_rotation = smart_tags.saved_camera
+end
 
 for target_unit in pairs(units) do HEALTH_ALIVE[target_unit] = false end
 trapper = {}
@@ -2398,7 +2490,7 @@ hooks["PlayerUnitFirstPersonExtension.fixed_update"](
     first_person_extension, player_unit, 0.1, 25.0, 250
 )
 hooks["FxSystem.rpc_start_template_effect"](
-    {}, 0, 0, 601, unit_ids[multiplayer_grenadier]
+    {}, 0, 1, 0, 601, unit_ids[multiplayer_grenadier]
 )
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](
     first_person_extension, player_unit, 0.1, 25.3, 253

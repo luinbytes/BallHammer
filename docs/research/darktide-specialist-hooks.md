@@ -2,6 +2,8 @@
 
 Research snapshot: 2026-07-17. Darktide script mirror commit [`47379fd`](https://github.com/Aussiemon/Darktide-Source-Code/tree/47379fd3cbb6d59c3e9001bab1693c307bf46e2b), which identifies itself as decompiled game scripts for patch 1.11.7, and DMF commit [`b9cc65f`](https://github.com/Darktide-Mod-Framework/Darktide-Mod-Framework/tree/b9cc65f773cd8aaa974bf5b9312a79f5c5785f90). Fatshark does not publish a supported gameplay mod API, so game-internal symbols below are evidence from the current public script mirror, not a compatibility guarantee.
 
+Update, 2026-12-24: rechecked against patch 1.14.3, mirror commit [`185d23f0`](https://github.com/Aussiemon/Darktide-Source-Code/tree/185d23f0). The hooks below still exist. `FxSystem.rpc_start_template_effect` has a new second argument, `effect_template_handler_lookup_id`. The server now rejects an enemy smart tag, including a companion order, unless the player looks at the target or stands within 3 metres (`_tagger_is_looking_at_target` in `smart_tag_system.lua`). Links below still point at 1.11.7.
+
 ## Feasibility summary
 
 | Module | Static evidence | Runtime prototype still needed |
