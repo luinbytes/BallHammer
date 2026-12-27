@@ -37,4 +37,37 @@ assert(Bounds.in_screen_buffer({ left = -30, right = -1, top = 100, bottom = 150
     "targets just outside the screen should remain inside the horde buffer")
 assert(not Bounds.in_screen_buffer({ left = -100, right = -60, top = 100, bottom = 150 }, 1000, 600, 48),
     "targets beyond the horde buffer should be excluded")
+
+do
+    local fov, renderer, reads = 1, { scale = 1, inverse_scale = 1 }, 0
+    Camera = { vertical_fov = function() return fov end }
+    local world_position = Unit.world_position
+    Unit.world_position = function(...) reads = reads + 1 return world_position(...) end
+    local marker = { id = 1, unit = unit, widget = { offset = { 130, 150 }, content = { distance = 40 } } }
+    local function track(t) return Bounds.track(parent, renderer, {}, marker, 1.8, "j_head", nil, t) end
+    local tracked = track(0)
+    assert(tracked.left == 87 and tracked.right == 133 and tracked.aim_x == 130,
+        "a freshly tracked box should match the projected bones")
+    reads = 0
+    marker.widget.offset[1], marker.widget.offset[2] = 230, 160
+    tracked = track(0.001)
+    assert(reads == 0 and tracked.left == 187 and tracked.top == 157 and tracked.aim_y == 160,
+        "a cached box should move with the game's own anchor projection")
+    marker.widget.offset[1], marker.widget.offset[2] = 130, 150
+    marker.widget.content.distance = 20
+    tracked = track(0.002)
+    assert(reads == 0 and math.abs(tracked.right - tracked.left - 92) < 0.001,
+        "a cached box should grow as its enemy gets closer")
+    marker.widget.content.distance = 40
+    fov = 2 * math.atan(math.tan(0.5) / 2)
+    tracked = track(0.003)
+    assert(reads == 0 and math.abs(tracked.right - tracked.left - 92) < 0.001,
+        "a cached box should grow when the camera zooms in")
+    fov = 1
+    tracked = track(0.2)
+    assert(reads > 0 and tracked.left == 87, "a cached box should refresh its shape on schedule")
+    reads = 0
+    track(0.25)
+    assert(reads == 0, "a distant box should refresh about eight times a second")
+end
 print("BallHammer bounds smoke: ok")
