@@ -87,7 +87,6 @@ for i = 1, 4 do
         name = "Enemy",
         color = { 255, 255, 158, 181 },
         base_height = 1.8,
-        clusterable = true,
     }
     HEALTH_ALIVE[unit] = true
     local marker = { id = i, unit = unit, widget = widget_at(screen_x), draw = i ~= 4 }

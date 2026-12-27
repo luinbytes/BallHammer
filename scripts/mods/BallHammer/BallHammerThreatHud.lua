@@ -568,9 +568,6 @@ function BallHammerThreatHud:_update_compass(visible_compass)
         widget.content.distance = item.focused and widget.content.range or ""
         widget.content.visible = true
         widget.offset[1] = item.x
-        widget.offset[2] = 0
-        widget.style.text.offset[1] = 0
-        widget.style.distance.offset[1] = 0
         local source = candidate.active and TONE_COLORS.active or TONE_COLORS.danger
         local center_fade = math.abs(item.x) < COMPASS_HALF * 0.25 and 0.72 or 1
         local edge_fade = 1 - math.max(0, math.abs(item.x) / COMPASS_HALF - 0.8) * 2.5

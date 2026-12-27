@@ -88,10 +88,8 @@ local function project_box(parent, ui_renderer, marker)
 
     local box = {
         id = marker.id,
-        marker = marker,
         unit = marker.unit,
         name = data.name or "Enemy",
-        clusterable = data.clusterable == true,
         force_horde_merge = data.force_horde_merge == true,
         world = { x = world_x, y = world_y, z = world_z },
     }
@@ -128,29 +126,7 @@ local function rebuild_cache(parent, ui_renderer, t)
         if HEALTH_ALIVE[unit] then
             local box = project_box(parent, ui_renderer, marker)
             if box then
-                if box.clusterable then
-                    boxes[#boxes + 1] = box
-                elseif box.projected then
-                    cached_boxes[unit] = {
-                        draw_box = true,
-                        draw_dot = false,
-                        count = 1,
-                        label = box.name,
-                        anchor_x = box.anchor_x,
-                        anchor_y = box.anchor_y,
-                        left = box.left,
-                        right = box.right,
-                        top = box.top,
-                        bottom = box.bottom,
-                        member_left = box.left,
-                        member_right = box.right,
-                        member_top = box.top,
-                        member_bottom = box.bottom,
-                        dot_x = box.dot_x,
-                        dot_y = box.dot_y,
-                        grouped = false,
-                    }
-                end
+                boxes[#boxes + 1] = box
             end
         end
     end

@@ -120,50 +120,22 @@ mod.horde_marker_refs = horde_marker_refs
 local pickup_marker_refs = {}
 mod.pickup_marker_refs = pickup_marker_refs
 
-local enable_outlines   = true
-local enable_nameplates = true
-local enable_horde_esp  = true
-local enable_pickup_esp = true
-local max_distance      = 80
-local horde_distance    = 80
-local pickup_distance   = 80
-local pickup_filter     = "all"
+local enable_outlines, enable_nameplates, enable_horde_esp, enable_pickup_esp
+local max_distance, horde_distance, pickup_distance, pickup_filter
 local PICKUP_FILTER_IDS = {
     "plasteel", "diamantine", "ammo", "ammo_crate", "grenade", "medkit", "med_stimm",
     "concentration_stimm", "combat_stimm", "celerity_stimm", "grimoire", "scripture", "other",
 }
 local pickup_custom = {}
-for i = 1, #PICKUP_FILTER_IDS do pickup_custom[PICKUP_FILTER_IDS[i]] = true end
-local outline_distance  = 30
-mod._controller_activations = {
-    esp = "off",
-    aim = "off",
-    trigger = "off",
-    rage = "off",
-}
+local outline_distance
+mod._controller_activations = {}
 local aimbot_held       = false
-local aim_distance      = 80
-local aim_fov           = 30
-local aim_smoothness    = 55
-local aim_curve         = 20
-local aim_location      = "head"
-local aim_activation    = "left_mouse"
-local show_aim_fov      = true
-local aim_fov_opacity   = 60
-local aim_fov_red       = 255
-local aim_fov_green     = 158
-local aim_fov_blue      = 181
+local aim_distance, aim_fov, aim_smoothness, aim_curve, aim_location, aim_activation
+local show_aim_fov, aim_fov_opacity, aim_fov_red, aim_fov_green, aim_fov_blue
 local triggerbot_held   = false
 local rage_held         = false
-local trigger_activation = "off"
-local trigger_fov        = 5
-local trigger_fire_fov   = 0.8
-local trigger_smoothness = 35
-local rage_distance      = 120
-local rage_smoothness    = 10
-local enable_auto_fire  = true
-local enable_no_recoil  = false
-local enable_no_spread  = false
+local trigger_activation, trigger_fov, trigger_fire_fov, trigger_smoothness
+local rage_distance, rage_smoothness, enable_auto_fire, enable_no_recoil, enable_no_spread
 local locked_target      = nil
 local locked_position    = nil
 local locked_mode        = nil
@@ -173,21 +145,10 @@ local aim_preview_radius = nil
 local requested_auto_fire_mode = nil
 local requested_auto_fire_until = nil
 local physical_action_one_hold = nil
-local enable_companion_target = true
-local companion_distance = 60
-local enable_auto_whistle = false
-local enable_aim_director = true
-local enable_threat_markers = true
-local enable_threat_reactions = false
-local reaction_timing = 50
-local emergency_override = false
-local enable_survival_debug = false
-local enable_guard_brain = false
-local stamina_reserve = 0.25
-local enable_resource_governor = false
-local enable_auto_vent = false
-local peril_target = 0.9
-local heat_target = 0.9
+local enable_companion_target, companion_distance, enable_auto_whistle, enable_aim_director
+local enable_threat_markers, enable_threat_reactions, reaction_timing, emergency_override
+local enable_survival_debug, enable_guard_brain, stamina_reserve
+local enable_resource_governor, enable_auto_vent, peril_target, heat_target
 local companion_target = nil
 local companion_next_scan_t = 0
 local companion_waiting_for_damage = false
@@ -210,14 +171,8 @@ local director_score_cache = setmetatable({}, { __mode = "k" })
 local clear_active_threat
 local governor_suppress_fire = false
 local hud_aim_mode = nil
-local show_system_status = true
-local show_threat_compass = true
-local threat_compass_range = 80
-local show_player_list = true
-local hud_opacity = 80
-local aim_key_display = "LMB"
-local trigger_key_display = "OFF"
-local rage_key_display = "UNBOUND"
+local show_system_status, show_threat_compass, threat_compass_range, show_player_list, hud_opacity
+local aim_key_display, trigger_key_display, rage_key_display
 
 local function warn_once(key, message)
     if survival_warning[key] then return end
@@ -634,7 +589,6 @@ local function add_esp_for_unit(unit)
             name = breed_label(breed.name),
             color = { 255, 255, 158, 181 },
             base_height = breed.base_height or 1.8,
-            clusterable = true,
             force_horde_merge = breed.name == "chaos_newly_infected" or breed.name == "chaos_armored_infected",
         }
         aim_target_map[unit] = true
