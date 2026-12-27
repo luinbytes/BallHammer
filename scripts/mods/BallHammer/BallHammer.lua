@@ -12,6 +12,7 @@ mod:register_hud_element({
     class_name = "BallHammerThreatHud",
     filename = "BallHammer/scripts/mods/BallHammer/BallHammerThreatHud",
     use_hud_scale = true,
+    use_retained_mode = true,
     visibility_groups = { "alive" },
 })
 
@@ -21,13 +22,27 @@ local function optional_require(path)
 end
 
 local Action = optional_require("scripts/utilities/action/action")
-mod._action_handler = optional_require("scripts/utilities/action/action_handler")
-mod._action_shoot = optional_require("scripts/extension_systems/weapon/actions/action_shoot")
 local Armor = optional_require("scripts/utilities/attack/armor")
 local DamageCalculation = optional_require("scripts/utilities/attack/damage_calculation")
 local DamageProfile = optional_require("scripts/utilities/attack/damage_profile")
 local HitZone = optional_require("scripts/utilities/attack/hit_zone")
 local Weakspot = optional_require("scripts/utilities/attack/weakspot")
+
+mod._dauntless_double_tag = optional_require(
+    "scripts/settings/smart_tag/double_tag/dauntless_double_tag_settings"
+)
+
+mod._damage_action_names = {
+    "action_shoot_zoomed", "action_shoot", "action_shoot_hip", "action_shoot_short_beam",
+}
+mod._damage_profile_from_settings = function(settings, special_active)
+    if not settings then return nil end
+    if special_active and settings.fire_special_configuration then
+        settings = { fire_configuration = settings.fire_special_configuration }
+    end
+    local ok, value = pcall(Action.damage_template, settings)
+    return ok and type(value) == "table" and value or nil
+end
 
 local BREED_DATA = {
     chaos_hound                 = { name = "Hound",           color = { 255, 255, 61,  61  }, outline_color = { 1,   0.24, 0.24 }, slot = "special_target" },
@@ -174,6 +189,10 @@ local hud_aim_mode = nil
 local show_system_status, show_threat_compass, threat_compass_range, show_player_list, hud_opacity
 local aim_key_display, trigger_key_display, rage_key_display
 
+mod._runtime_active = function()
+    return mod.enabled ~= false
+end
+
 local function warn_once(key, message)
     if survival_warning[key] then return end
     survival_warning[key] = true
@@ -266,6 +285,7 @@ mod.get_hud_settings = function()
     return show_system_status, show_threat_compass, threat_compass_range,
         show_player_list, hud_opacity
 end
+mod.get_ui_motion_enabled = function() return mod._ui_motion_enabled ~= false end
 mod.get_enable_nameplates = function() return enable_nameplates end
 mod.get_max_distance      = function() return max_distance end
 mod.get_enable_horde_esp  = function() return enable_horde_esp end
@@ -289,6 +309,19 @@ local function refresh_marker_aim_node()
     for _, marker in pairs(horde_marker_refs) do
         if marker.template then marker.template.unit_node = node end
     end
+end
+
+-- The game skips most per-frame work for markers beyond their own maximum distance.
+mod._refresh_marker_ranges = function()
+    local function apply(template, refs, distance)
+        template.max_distance = distance
+        for _, marker in pairs(refs) do
+            if marker.template then marker.template.max_distance = distance end
+        end
+    end
+    apply(MarkerTemplate, marker_refs, max_distance)
+    apply(HordeMarkerTemplate, horde_marker_refs, horde_distance)
+    apply(PickupMarkerTemplate, pickup_marker_refs, pickup_distance)
 end
 
 local function refresh_settings()
@@ -336,6 +369,9 @@ local function refresh_settings()
     enable_companion_target = mod:get("enable_companion_target")
     companion_distance = mod:get("companion_distance")
     enable_auto_whistle = mod:get("enable_auto_whistle")
+    mod._enable_whip_aim = mod:get("enable_whip_aim")
+    mod._enable_novitiate_mark = mod:get("enable_novitiate_mark")
+    mod._novitiate_mark_reserve = mod:get("novitiate_mark_reserve") or 20
     enable_aim_director = mod:get("enable_aim_director")
     enable_threat_markers = mod:get("enable_threat_markers")
     enable_threat_reactions = mod:get("enable_threat_reactions")
@@ -353,10 +389,12 @@ local function refresh_settings()
     threat_compass_range = mod:get("threat_compass_range") or 80
     show_player_list = mod:get("show_player_list") ~= false
     hud_opacity = mod:get("hud_opacity") or 80
+    mod._ui_motion_enabled = mod:get("enable_ui_motion") ~= false
     aim_key_display = key_label(aim_activation, "aim_key")
     trigger_key_display = key_label(trigger_activation, "trigger_key")
     rage_key_display = key_label("custom", "rage_key")
     refresh_marker_aim_node()
+    mod._refresh_marker_ranges()
 end
 
 local function raw_left_mouse_held()
@@ -405,57 +443,66 @@ local function remove_outline(unit, data)
     pcall(function() outline_system:remove_outline(unit, data.slot) end)
 end
 
-local function kill_marker(unit)
-    -- Set remove directly on the marker object — guaranteed cleanup
-    local marker = marker_refs[unit]
+mod._remove_world_marker = function(refs, active, requested, unit)
+    local marker = refs[unit]
     if marker then
         marker.remove = true
-        marker_refs[unit] = nil
+        refs[unit] = nil
     end
-    active_markers[unit] = nil
-    marker_requested_at[unit] = nil
+    active[unit] = nil
+    requested[unit] = nil
+end
+
+mod._request_world_marker = function(template, data, active, requested, unit)
+    if not markers_ready or active[unit] then return end
+    active[unit] = true
+    requested[unit] = marker_watchdog_tick
+    Managers.event:trigger("add_world_marker_unit", template.name, unit, nil, data)
+end
+
+mod._watch_world_markers = function(alive, active, refs, requested)
+    for unit in pairs(active) do
+        local marker = refs[unit]
+        local requested_at = requested[unit] or marker_watchdog_tick
+        if alive and alive[unit] and marker and marker.remove then
+            refs[unit] = nil
+            active[unit] = nil
+            requested[unit] = nil
+        elseif alive and alive[unit] and not marker
+            and marker_watchdog_tick - requested_at >= 2 then
+            active[unit] = nil
+            requested[unit] = nil
+        end
+    end
+end
+
+local function kill_marker(unit)
+    mod._remove_world_marker(marker_refs, active_markers, marker_requested_at, unit)
 end
 
 local function kill_horde_marker(unit)
-    local marker = horde_marker_refs[unit]
-    if marker then
-        marker.remove = true
-        horde_marker_refs[unit] = nil
-    end
-    horde_active_markers[unit] = nil
-    horde_marker_requested_at[unit] = nil
+    mod._remove_world_marker(horde_marker_refs, horde_active_markers, horde_marker_requested_at, unit)
 end
 
 local function kill_pickup_marker(unit)
-    local marker = pickup_marker_refs[unit]
-    if marker then
-        marker.remove = true
-        pickup_marker_refs[unit] = nil
-    end
-    pickup_active_markers[unit] = nil
-    pickup_marker_requested_at[unit] = nil
+    mod._remove_world_marker(pickup_marker_refs, pickup_active_markers, pickup_marker_requested_at, unit)
 end
 
 local function add_marker(unit)
-    if not markers_ready or active_markers[unit] then return end
-    active_markers[unit] = true
-    marker_requested_at[unit] = marker_watchdog_tick
-    Managers.event:trigger("add_world_marker_unit", MarkerTemplate.name, unit, nil, unit_data_map[unit])
+    mod._request_world_marker(MarkerTemplate, unit_data_map[unit], active_markers, marker_requested_at, unit)
 end
 
 local function add_horde_marker(unit)
-    if not markers_ready or horde_active_markers[unit] then return end
-    horde_active_markers[unit] = true
-    horde_marker_requested_at[unit] = marker_watchdog_tick
-    Managers.event:trigger("add_world_marker_unit", HordeMarkerTemplate.name, unit, nil, horde_unit_data[unit])
+    mod._request_world_marker(
+        HordeMarkerTemplate, horde_unit_data[unit], horde_active_markers,
+        horde_marker_requested_at, unit
+    )
 end
 
 local function add_pickup_marker(unit)
-    if not markers_ready or pickup_active_markers[unit] then return end
-    pickup_active_markers[unit] = true
-    pickup_marker_requested_at[unit] = marker_watchdog_tick
-    Managers.event:trigger(
-        "add_world_marker_unit", PickupMarkerTemplate.name, unit, nil, pickup_unit_data[unit]
+    mod._request_world_marker(
+        PickupMarkerTemplate, pickup_unit_data[unit], pickup_active_markers,
+        pickup_marker_requested_at, unit
     )
 end
 
@@ -546,21 +593,23 @@ local function pickup_style(pickup_name)
     return { name = name, category = category, filter_id = filter_id, color = color }
 end
 
-local function pickup_is_socketed(unit)
+mod._socketed_pickups = function()
+    local socketed = {}
     local extension_manager = Managers.state and Managers.state.extension
     local socket_system = extension_manager and extension_manager:system("luggable_socket_system")
     local socket_units = socket_system and socket_system:socket_units()
     for i = 1, socket_units and #socket_units or 0 do
         local socket = ScriptUnit.has_extension(socket_units[i], "luggable_socket_system")
-        if socket and socket:socketed_unit() == unit then return true end
+        local unit = socket and socket:socketed_unit()
+        if unit then socketed[unit] = true end
     end
-    return false
+    return socketed
 end
 
-local function add_pickup_esp(unit)
+local function add_pickup_esp(unit, socketed)
     if pickup_unit_data[unit] then return end
     local pickup_name = Unit.get_data(unit, "pickup_type")
-    if not pickup_name or pickup_is_socketed(unit) then return end
+    if not pickup_name or (socketed or mod._socketed_pickups())[unit] then return end
     pickup_unit_data[unit] = pickup_style(pickup_name)
     if mod.enabled and mod.esp_enabled and enable_pickup_esp then add_pickup_marker(unit) end
 end
@@ -570,6 +619,8 @@ local function add_esp_for_unit(unit)
     if not unit_data then return end
     local breed = unit_data:breed()
     if not breed then return end
+    -- The game tags friendly companions, the support Valkyrie and hazard effects as minions too.
+    if breed.is_untargetable or breed.faction_name == "imperium" then return end
     local tags = breed.tags or {}
     local is_enemy = tags.minion or tags.horde or tags.special or tags.elite or tags.monster
         or tags.captain or tags.cultist_captain or BREED_DATA[breed.name]
@@ -591,7 +642,7 @@ local function add_esp_for_unit(unit)
             base_height = breed.base_height or 1.8,
             force_horde_merge = breed.name == "chaos_newly_infected" or breed.name == "chaos_armored_infected",
         }
-        aim_target_map[unit] = true
+        aim_target_map[unit] = breed.base_height or 1.8
         if mod.enabled and mod.esp_enabled and enable_horde_esp then add_horde_marker(unit) end
         return
     end
@@ -599,6 +650,9 @@ local function add_esp_for_unit(unit)
     local priority_data = {
         name = data and data.name or breed_label(breed.name),
         breed_name = breed.name,
+        is_hound = breed.name == "chaos_hound" or breed.name == "chaos_armored_hound",
+        is_mutant = breed.name:gsub("_mutator$", "") == "cultist_mutant",
+        is_flamer = breed.name == "cultist_flamer" or breed.name == "renegade_flamer",
         color = { 255, 255, 80, 80 },
         outline_color = { 1, 0.31, 0.31 },
         slot = data and data.slot or (tags.special and "special_target" or "smart_tagged_enemy"),
@@ -614,7 +668,7 @@ local function add_esp_for_unit(unit)
     }
     if is_mutator then priority_data.name = priority_data.name .. " [M]" end
     unit_data_map[unit] = priority_data
-    aim_target_map[unit] = true
+    aim_target_map[unit] = breed.base_height or 1.8
 
     if mod.enabled and mod.esp_enabled and enable_outlines then
         local has = false
@@ -705,7 +759,8 @@ mod.on_setting_changed = function(setting_id)
         return
     end
 
-    if setting_id == "esp_controller_activation" then
+    if setting_id == "esp_controller_activation" or setting_id == "enable_whip_aim"
+        or setting_id == "enable_novitiate_mark" or setting_id == "novitiate_mark_reserve" then
         refresh_settings()
         return
     end
@@ -753,7 +808,7 @@ mod.on_setting_changed = function(setting_id)
 
     if setting_id == "show_system_status" or setting_id == "show_threat_compass"
         or setting_id == "threat_compass_range" or setting_id == "show_player_list"
-        or setting_id == "hud_opacity" then
+        or setting_id == "hud_opacity" or setting_id == "enable_ui_motion" then
         refresh_settings()
         return
     end
@@ -791,6 +846,7 @@ mod.on_setting_changed = function(setting_id)
 
     if setting_id == "horde_distance" then
         horde_distance = mod:get("horde_distance")
+        mod._refresh_marker_ranges()
         return
     end
 
@@ -808,6 +864,7 @@ mod.on_setting_changed = function(setting_id)
 
     if setting_id == "pickup_distance" then
         pickup_distance = mod:get("pickup_distance")
+        mod._refresh_marker_ranges()
         return
     end
 
@@ -832,10 +889,6 @@ mod.on_setting_changed = function(setting_id)
             end
         else
             for unit, data in pairs(unit_data_map) do remove_outline(unit, data) end
-        end
-        if enable_nameplates and mod.esp_enabled then
-            for unit, _ in pairs(unit_data_map) do kill_marker(unit) end
-            marker_retry_frames = 10
         end
         return
     end
@@ -866,6 +919,7 @@ mod.on_setting_changed = function(setting_id)
     if setting_id == "max_distance" then
         local old = max_distance
         max_distance = mod:get("max_distance")
+        mod._refresh_marker_ranges()
         if max_distance == old then return end
         for unit, _ in pairs(unit_data_map) do kill_marker(unit) end
         marker_retry_frames = 5
@@ -924,7 +978,7 @@ mod:hook_safe("HudElementWorldMarkers", "update", function(self, dt, t)
             end
         end
         if mod.enabled and mod.esp_enabled and enable_horde_esp then
-            for unit, data in pairs(horde_unit_data) do
+            for unit in pairs(horde_unit_data) do
                 if HEALTH_ALIVE and HEALTH_ALIVE[unit] and not horde_active_markers[unit] then
                     add_horde_marker(unit)
                 end
@@ -944,6 +998,7 @@ mod:hook_safe("HudElementWorldMarkers", "update", function(self, dt, t)
     if outline_check_timer < 60 then return end
     outline_check_timer = 0
     marker_watchdog_tick = marker_watchdog_tick + 1
+    if not HEALTH_ALIVE or not ALIVE then return end
 
     local extension_manager = Managers.state and Managers.state.extension
     outline_system = extension_manager and extension_manager:system("outline_system") or nil
@@ -953,73 +1008,43 @@ mod:hook_safe("HudElementWorldMarkers", "update", function(self, dt, t)
             add_esp_for_unit(unit)
         end
     end
+    local socketed = mod._socketed_pickups()
     local interactees = extension_manager and extension_manager:get_entities("InteracteeExtension")
     for unit in pairs(interactees or {}) do
-        if ALIVE[unit] and not pickup_unit_data[unit] then add_pickup_esp(unit) end
+        if ALIVE[unit] and not pickup_unit_data[unit] then add_pickup_esp(unit, socketed) end
     end
 
     -- A marker event can be dropped while the HUD is rebuilding. Retry any request
     -- that never produced a live marker object instead of losing that enemy forever.
-    for unit in pairs(active_markers) do
-        local marker = marker_refs[unit]
-        local requested_at = marker_requested_at[unit] or marker_watchdog_tick
-        if HEALTH_ALIVE[unit] and marker and marker.remove then
-            marker_refs[unit] = nil
-            active_markers[unit] = nil
-            marker_requested_at[unit] = nil
-        elseif HEALTH_ALIVE[unit] and not marker and marker_watchdog_tick - requested_at >= 2 then
-            active_markers[unit] = nil
-            marker_requested_at[unit] = nil
-        end
-    end
-    for unit in pairs(horde_active_markers) do
-        local marker = horde_marker_refs[unit]
-        local requested_at = horde_marker_requested_at[unit] or marker_watchdog_tick
-        if HEALTH_ALIVE[unit] and marker and marker.remove then
-            horde_marker_refs[unit] = nil
-            horde_active_markers[unit] = nil
-            horde_marker_requested_at[unit] = nil
-        elseif HEALTH_ALIVE[unit] and not marker and marker_watchdog_tick - requested_at >= 2 then
-            horde_active_markers[unit] = nil
-            horde_marker_requested_at[unit] = nil
-        end
-    end
-    for unit in pairs(pickup_active_markers) do
-        local marker = pickup_marker_refs[unit]
-        local requested_at = pickup_marker_requested_at[unit] or marker_watchdog_tick
-        if ALIVE[unit] and marker and marker.remove then
-            pickup_marker_refs[unit] = nil
-            pickup_active_markers[unit] = nil
-            pickup_marker_requested_at[unit] = nil
-        elseif ALIVE[unit] and not marker and marker_watchdog_tick - requested_at >= 2 then
-            pickup_active_markers[unit] = nil
-            pickup_marker_requested_at[unit] = nil
-        end
-    end
+    mod._watch_world_markers(HEALTH_ALIVE, active_markers, marker_refs, marker_requested_at)
+    mod._watch_world_markers(
+        HEALTH_ALIVE, horde_active_markers, horde_marker_refs, horde_marker_requested_at
+    )
+    mod._watch_world_markers(ALIVE, pickup_active_markers, pickup_marker_refs, pickup_marker_requested_at)
     if mod.enabled and mod.esp_enabled and enable_horde_esp then
         for unit in pairs(horde_unit_data) do
             if HEALTH_ALIVE[unit] and not horde_active_markers[unit] then add_horde_marker(unit) end
         end
     end
+    local player = Managers.player and Managers.player:local_player(1)
+    local player_unit = player and player.player_unit
+    local ppos = player_unit and ALIVE[player_unit] and Unit.world_position(player_unit, 1)
     for unit in pairs(pickup_unit_data) do
-        if not ALIVE[unit] then
+        if not ALIVE[unit] or socketed[unit] then
             kill_pickup_marker(unit)
             pickup_unit_data[unit] = nil
-        elseif pickup_is_socketed(unit) then
-            kill_pickup_marker(unit)
-            pickup_unit_data[unit] = nil
-        elseif mod.enabled and mod.esp_enabled and enable_pickup_esp
-            and not pickup_active_markers[unit] then
-            add_pickup_marker(unit)
+        elseif mod.enabled and mod.esp_enabled and enable_pickup_esp then
+            -- The game updates every marker each frame, so keep none for the far side of the map.
+            local distance = ppos and Vector3.length(Unit.world_position(unit, 1) - ppos) or 0
+            if distance > pickup_distance + 25 then
+                kill_pickup_marker(unit)
+            elseif distance <= pickup_distance + 15 and not pickup_active_markers[unit] then
+                add_pickup_marker(unit)
+            end
         end
     end
 
-    if not mod.enabled or not mod.esp_enabled then return end
-
-    local player = Managers.player and Managers.player:local_player(1)
-    if not player or not player.player_unit or not ALIVE[player.player_unit] then return end
-    local ppos = Unit.world_position(player.player_unit, 1)
-    if not ppos then return end
+    if not mod.enabled or not mod.esp_enabled or not ppos then return end
 
     for unit, data in pairs(unit_data_map) do
         if HEALTH_ALIVE and HEALTH_ALIVE[unit] then
@@ -1053,6 +1078,13 @@ mod:hook_safe("HudElementWorldMarkers", "update", function(self, dt, t)
 end)
 
 local function has_line_of_sight(physics_world, target_unit, origin, direction, distance)
+    -- The game's own aim assist rejects targets behind anything this filter hits.
+    if PhysicsWorld.raycast(
+        physics_world, origin, direction, distance, "any", "types", "statics",
+        "collision_filter", "filter_ray_aim_assist_line_of_sight"
+    ) then
+        return false
+    end
     local hits = PhysicsWorld.raycast(
         physics_world,
         origin,
@@ -1136,12 +1168,48 @@ local function player_camera_position(player, fallback)
     return position_ok and native_vector(position) or fallback
 end
 
+-- The server drops a tag unless the player looks at its target (smart_tag_system.lua,
+-- _tagger_is_looking_at_target). Ordering outside that area only starts a pointless wait.
+mod._can_order_target = function(first_person, position, height)
+    local offset = position - first_person.position
+    local x, y = Vector3.to_elements(offset)
+    if x * x + y * y < 9 then return true end
+    local radius = math.max(1, Vector3.length(offset) * 0.052)
+    local aim_offset = offset + Vector3(0, 0, height * 0.6)
+    local along = Vector3.dot(aim_offset, Quaternion.forward(first_person.rotation))
+    local distance = Vector3.length(aim_offset)
+    return along > 0 and distance * distance - along * along <= radius * radius
+end
+
+-- Follows HudElementSmartTagging: replace the player's own tag first, then add a new one.
+mod._send_companion_order = function(smart_tag_system, player_unit, target)
+    local target_extension = ScriptUnit.has_extension(target, "smart_tag_system")
+    local template = target_extension
+        and target_extension:contextual_tag_template(player_unit, true)
+    if not template then return false end
+    local tag_ids = smart_tag_system:unit_tag_ids(target)
+    for i = 1, tag_ids and #tag_ids or 0 do
+        local tag = smart_tag_system:tag_by_id(tag_ids[i])
+        if tag and tag:tagger_unit() == player_unit then
+            -- Sending the same order twice cancels it.
+            if tag:template().name == template.name then return true end
+            if smart_tag_system:trigger_tag_interaction(tag_ids[i], player_unit, target, true) then
+                return true
+            end
+        end
+    end
+    if not target_extension:can_add_tag() then return false end
+    smart_tag_system:set_contextual_unit_tag(player_unit, target, true)
+    return true
+end
+
 local function order_companion_target(player_unit, spawner, target, t, wait_time)
     local extension_manager = Managers.state and Managers.state.extension
     local smart_tag_system = extension_manager and extension_manager:system("smart_tag_system")
-    if not smart_tag_system then return false end
-
-    smart_tag_system:set_contextual_unit_tag(player_unit, target, "companion_order")
+    if not smart_tag_system
+        or not mod._send_companion_order(smart_tag_system, player_unit, target) then
+        return false
+    end
     table.clear(companion_attackers)
     local companions = spawner:companion_units()
     for i = 1, companions and #companions or 0 do
@@ -1153,7 +1221,7 @@ local function order_companion_target(player_unit, spawner, target, t, wait_time
     return true
 end
 
-local function update_companion_target(player_unit, origin, physics_world, t)
+local function update_companion_target(player_unit, first_person, origin, physics_world, t)
     if t < companion_next_scan_t - 1 then
         companion_target = nil
         companion_next_scan_t = 0
@@ -1177,7 +1245,7 @@ local function update_companion_target(player_unit, origin, physics_world, t)
         auto_whistle_used_target = nil
     end
     local spawner = ScriptUnit.has_extension(player_unit, "companion_spawner_system")
-    if not spawner or not spawner:companion_can_tag_order() then
+    if not spawner or not spawner:has_any_spawned_companions() then
         companion_target = nil
         companion_waiting_for_damage = false
         companion_wait_deadline_t = 0
@@ -1191,7 +1259,11 @@ local function update_companion_target(player_unit, origin, physics_world, t)
         and COMPANION_RESCUE_TYPES[disabled_state.disabling_type]
         and disabled_state.disabling_unit
     if disabling_unit and HEALTH_ALIVE and HEALTH_ALIVE[disabling_unit] then
-        if disabling_unit ~= companion_target then
+        local data = unit_data_map[disabling_unit]
+        if disabling_unit ~= companion_target and mod._can_order_target(
+            first_person, native_vector(Unit.world_position(disabling_unit, 1)),
+            data and data.base_height or 1.8
+        ) then
             order_companion_target(player_unit, spawner, disabling_unit, t, 3)
         end
         return
@@ -1204,7 +1276,8 @@ local function update_companion_target(player_unit, origin, physics_world, t)
     for unit, data in pairs(unit_data_map) do
         if data.companion_targetable and HEALTH_ALIVE and HEALTH_ALIVE[unit] then
             local body = native_vector(Unit.world_position(unit, 1))
-            if body then
+            if body and (unit == companion_target
+                or mod._can_order_target(first_person, body, data.base_height)) then
                 local target_position = body + Vector3(0, 0, data.base_height * 0.6)
                 local offset = target_position - origin
                 local distance = Vector3.length(offset)
@@ -1252,8 +1325,63 @@ local function update_companion_target(player_unit, origin, physics_world, t)
     companion_target = chosen
 end
 
+-- The Novitiate's double tag spends Faith, and a second mark removes the first.
+mod._update_novitiate_mark = function(player_unit, unit_data, first_person, origin, physics_world, t)
+    if not mod._enable_novitiate_mark or not mod._dauntless_double_tag
+        or unit_data:archetype_name() ~= "dauntless" then return end
+    local next_t = mod._novitiate_mark_next_t or 0
+    if t < next_t and t >= next_t - 2 then return end
+    mod._novitiate_mark_next_t = t + 0.35
+
+    local ability = ScriptUnit.has_extension(player_unit, "ability_system")
+    local extension_manager = Managers.state and Managers.state.extension
+    local smart_tag_system = extension_manager and extension_manager:system("smart_tag_system")
+    if not ability or not smart_tag_system or not HEALTH_ALIVE then return end
+    local base_cost = mod._dauntless_double_tag.ability_resource_cost(
+        ScriptUnit.has_extension(player_unit, "talent_system")
+    )
+    if base_cost <= 0 then return end
+    local enough, cost = ability:has_enough_ability_resource("combat_ability", base_cost)
+    if not enough or ability:remaining_ability_resource("combat_ability") - cost
+        < mod._novitiate_mark_reserve then return end
+
+    local mark_name = "dauntless_enemy_companion_target"
+    local best_unit, best_score
+    for unit, data in pairs(unit_data_map) do
+        if data.companion_targetable and HEALTH_ALIVE[unit] then
+            local tag_ids = smart_tag_system:unit_tag_ids(unit)
+            for i = 1, tag_ids and #tag_ids or 0 do
+                local tag = smart_tag_system:tag_by_id(tag_ids[i])
+                if tag and tag:tagger_unit() == player_unit
+                    and tag:template().name == mark_name then return end
+            end
+            local body = native_vector(Unit.world_position(unit, 1))
+            if body and mod._can_order_target(first_person, body, data.base_height) then
+                local offset = body + Vector3(0, 0, data.base_height * 0.6) - origin
+                local distance = Vector3.length(offset)
+                local score = data.companion_danger * 0.65 + (1 - distance / companion_distance) * 0.35
+                if distance > 0 and distance <= companion_distance
+                    and (not best_score or score > best_score)
+                    and has_line_of_sight(
+                        physics_world, unit, origin, Vector3.normalize(offset), distance
+                    ) then
+                    best_unit, best_score = unit, score
+                end
+            end
+        end
+    end
+    local target = best_unit and ScriptUnit.has_extension(best_unit, "smart_tag_system")
+    local template = target and target:contextual_tag_template(player_unit, true)
+    -- Without the talent the game falls back to a plain ping.
+    if not template or template.name ~= mark_name then return end
+    if mod._send_companion_order(smart_tag_system, player_unit, best_unit) then
+        mod._novitiate_mark_next_t = t + 1
+    end
+end
+
 local function queue_auto_whistle(target_unit)
-    if not enable_auto_whistle or target_unit == auto_whistle_used_target
+    if not mod._runtime_active() or not enable_auto_whistle
+        or target_unit == auto_whistle_used_target
         or target_unit == auto_whistle_pending_target then return end
     local player = Managers.player and Managers.player:local_player(1)
     local player_unit = player and player.player_unit
@@ -1300,6 +1428,7 @@ mod:hook_safe("AttackReportManager", "add_attack_result", function(
     self, damage_profile, attacked_unit, attacking_unit, attack_direction,
     hit_world_position, hit_weakspot, damage, attack_result, attack_type
 )
+    if not mod._runtime_active() then return end
     if attacked_unit == companion_target
         and is_local_companion_attack(attacking_unit, attack_type) then
         queue_auto_whistle(attacked_unit)
@@ -1324,30 +1453,43 @@ local function danger_score(unit)
     return 0.2
 end
 
+-- One lookup per fixed tick, shared by the director and the reach checks.
+mod._tick_weapon_template = function(weapon_action)
+    if not mod._tick_template_resolved then
+        mod._tick_template = weapon_action
+            and WeaponTemplate.current_weapon_template(weapon_action) or nil
+        mod._tick_template_resolved = true
+    end
+    return mod._tick_template
+end
+
 local function current_damage_profile(player_unit)
     if not Action or not DamageProfile then return nil end
     local unit_data = ScriptUnit.has_extension(player_unit, "unit_data_system")
     local weapon_action = unit_data and unit_data:read_component("weapon_action")
-    local weapon_template = weapon_action and WeaponTemplate.current_weapon_template(weapon_action)
+    local weapon_template = mod._tick_weapon_template(weapon_action)
     if not weapon_template or not weapon_template.actions then return nil end
 
-    local profile
-    local action_names = {
-        weapon_action.current_action_name,
-        "action_shoot_zoomed",
-        "action_shoot",
-        "action_shoot_hip",
-        weapon_template.entry_actions and weapon_template.entry_actions.primary_action,
-    }
-    for i = 1, 5 do
-        local settings = action_names[i] and weapon_template.actions[action_names[i]]
-        if settings then
-            local ok, value = pcall(Action.damage_template, settings)
-            if ok and type(value) == "table" then
-                profile = value
-                break
-            end
+    local inventory = unit_data:read_component("inventory")
+    local slot = inventory and inventory.wielded_slot == "slot_secondary"
+        and unit_data:read_component("slot_secondary")
+    local special_active = slot and slot.special_active
+    local actions = weapon_template.actions
+    local profile = mod._damage_profile_from_settings(
+        actions[weapon_action.current_action_name], special_active
+    )
+    if not profile then
+        for i = 1, #mod._damage_action_names do
+            profile = mod._damage_profile_from_settings(
+                actions[mod._damage_action_names[i]], special_active
+            )
+            if profile then break end
         end
+    end
+    if not profile then
+        local entry_actions = weapon_template.entry_actions
+        local entry_name = entry_actions and entry_actions.primary_action
+        profile = mod._damage_profile_from_settings(actions[entry_name], special_active)
     end
     if not profile then return nil end
     local ok, lerp_values = pcall(DamageProfile.lerp_values, profile, player_unit, 1)
@@ -1355,17 +1497,109 @@ local function current_damage_profile(player_unit)
     return profile, lerp_values
 end
 
+mod._current_director_profile = function(player_unit)
+    if not mod._director_profile_resolved then
+        mod._director_profile, mod._director_lerp_values = current_damage_profile(player_unit)
+        mod._director_profile_resolved = true
+    end
+    return mod._director_profile, mod._director_lerp_values
+end
+
+mod._weapon_reach_cache = setmetatable({}, { __mode = "k" })
+mod._longest_sweep = function(template)
+    local reach = mod._weapon_reach_cache[template]
+    if reach == nil then
+        reach = false
+        for name, settings in pairs(template.actions) do
+            local box = settings.kind == "sweep" and settings.weapon_box
+            if box and (name:find("_light_") or name:find("_heavy_")) then
+                reach = math.max(reach or 0,
+                    math.max(box[1] or 0, box[2] or 0, box[3] or 0) * (settings.range_mod or 1))
+            end
+        end
+        mod._weapon_reach_cache[template] = reach
+    end
+    return reach or nil
+end
+
+-- Hard range of flame, beam and hitscan weapons. Weapons with projectiles have no cap.
+mod._ranged_reach = function(player_unit, unit_data)
+    local inventory = unit_data:read_component("inventory")
+    if not inventory or inventory.wielded_slot ~= "slot_secondary" then return nil end
+    local template = mod._tick_weapon_template(unit_data:read_component("weapon_action"))
+    if not template or not template.actions then return nil end
+    local reach = mod._weapon_reach_cache[template]
+    if reach == nil then
+        reach = false
+        local flame, projectile = false, false
+        for name, settings in pairs(template.actions) do
+            -- Every weapon carries the quick-throw grenade actions.
+            local kind = not name:find("^grenade_ability") and settings.kind
+            local fire = settings.fire_configuration
+                or settings.fire_configurations and settings.fire_configurations[1]
+            local shot = fire and (fire.hit_scan_template or fire.beam_template or fire.shotshell)
+            if kind == "flamer_gas" or kind == "flamer_gas_burst" then
+                flame = true
+            elseif kind == "shoot_projectile" or kind == "spawn_projectile" then
+                projectile = true
+            elseif shot and shot.range then
+                reach = math.max(reach or 0, shot.range)
+            end
+        end
+        if projectile then reach = false elseif flame and not reach then reach = "flame" end
+        mod._weapon_reach_cache[template] = reach
+    end
+    if reach == "flame" then
+        local weapon = ScriptUnit.has_extension(player_unit, "weapon_system")
+        local flame = weapon and weapon:size_of_flame_template()
+        return flame and flame.range
+    end
+    return reach or nil
+end
+
+-- Generated clicks must not throw grenades, place crates or use the Novitiate's syringe.
+mod._can_generate_fire = function(unit_data)
+    local inventory = unit_data:read_component("inventory")
+    local slot = inventory and inventory.wielded_slot
+    if slot == "slot_primary" or slot == "slot_secondary" then return true end
+    if slot ~= "slot_grenade_ability" then return false end
+    local weapon_action = unit_data:read_component("weapon_action")
+    local template = weapon_action and WeaponTemplate.current_weapon_template(weapon_action)
+    local inputs = template and template.action_inputs
+    return inputs and not inputs.aim_released
+        and weapon_action.template_name ~= "dauntless_syringe" or false
+end
+
 local function melee_aim_reach(unit_data, attack_held)
     if not attack_held then return nil end
     local inventory = unit_data:read_component("inventory")
     if not inventory or inventory.wielded_slot ~= "slot_primary" then return nil end
     local action = unit_data:read_component("weapon_action")
-    local template = action and WeaponTemplate.current_weapon_template(action)
+    local template = mod._tick_weapon_template(action)
     local settings = template and template.actions and template.actions[action.current_action_name]
-    local box = settings and settings.weapon_box or template and template.weapon_box
+    local box = settings and settings.weapon_box
+    if not box then
+        -- Windups have no box of their own, and the template's can be shorter than the swing.
+        local sweep = template and template.actions and mod._longest_sweep(template)
+        if sweep then return sweep + 1.5 end
+        box = template and template.weapon_box
+    end
     if not box then return 4 end
     local range = math.max(box[1] or 0, box[2] or 0, box[3] or 0)
     return range * (settings and settings.range_mod or 1) + 1.5
+end
+
+-- Hitbox actors sleep away from the player and can keep an old position, so read the
+-- skeleton nodes they are attached to instead.
+mod._zone_position = function(unit, unit_data, zone_name)
+    local names = unit_data:hit_zone_actors(zone_name)
+    if not names or #names == 0 then return nil end
+    local sum = Vector3(0, 0, 0)
+    for i = 1, #names do
+        local node = Actor.node(Unit.actor(unit, names[i]))
+        sum = sum + native_vector(Unit.world_position(unit, node))
+    end
+    return sum * (1 / #names)
 end
 
 local function director_candidates(target_unit)
@@ -1377,7 +1611,7 @@ local function director_candidates(target_unit)
     local player = Managers.player and Managers.player:local_player(1)
     local player_unit = player and player.player_unit
     if not player_unit then return nil, false end
-    local profile, lerp_values = current_damage_profile(player_unit)
+    local profile, lerp_values = mod._current_director_profile(player_unit)
     if not profile then return nil, false end
     local unit_data = ScriptUnit.has_extension(target_unit, "unit_data_system")
     local breed = unit_data and unit_data:breed()
@@ -1395,8 +1629,10 @@ local function director_candidates(target_unit)
         local seen = {}
         for i = 1, #breed.hit_zones do
             local name = breed.hit_zones[i].name
+            -- "afro" is the near-miss volume around an enemy; the tongue is usually retracted.
             if name and name ~= "center_mass" and name ~= "shield"
-                and name ~= "captain_void_shield" and not seen[name] then
+                and name ~= "captain_void_shield" and name ~= "afro"
+                and name ~= "tongue" and not seen[name] then
                 seen[name] = true
                 local armor_ok, armor_type = pcall(Armor.armor_type, target_unit, breed, name)
                 local weakspot_ok, weakspot, shield = pcall(
@@ -1440,14 +1676,14 @@ local function director_candidates(target_unit)
             profile = profile,
             candidates = candidates,
             evaluated = evaluated,
-            expires_t = survival_t + 0.1,
+            expires_t = survival_t + 0.25,
         }
     end
     local positioned = {}
     for i = 1, #candidates do
         local candidate = candidates[i]
         local position_ok, position = pcall(
-            HitZone.hit_zone_center_of_mass, target_unit, candidate.name, true
+            mod._zone_position, target_unit, unit_data, candidate.name
         )
         if position_ok and position then
             positioned[#positioned + 1] = {
@@ -1463,11 +1699,9 @@ end
 
 local function target_metrics(
     physics_world, target_unit, origin, camera_forward,
-    distance_limit, fov, ignore_fov, mode, on_screen
+    distance_limit, fov, ignore_fov, mode, on_screen, locked_zone
 )
     if not HEALTH_ALIVE or not HEALTH_ALIVE[target_unit] then return nil end
-    local first_position, first_score, first_distance
-
     local function within_fov(position, distance)
         if ignore_fov then return true end
         local direction = Vector3.normalize(position - origin)
@@ -1475,6 +1709,7 @@ local function target_metrics(
             >= math.cos(math.rad(effective_aim_fov(fov, distance)))
     end
 
+    local blocked = false
     local function evaluate(position, defer_fov)
         if not position then return nil end
         local offset = position - origin
@@ -1495,23 +1730,31 @@ local function target_metrics(
         local score = mode == "rage"
             and danger_score(target_unit) * 0.5 + math.max(dot, 0) * 0.3 + range_score * 0.2
             or dot + range_score * 0.001
-        if not first_position then
-            first_position, first_score, first_distance = position, score, distance
-        end
         if has_line_of_sight(physics_world, target_unit, origin, direction, distance) then
             return position, score, true, distance
         end
+        blocked = true
+    end
+    -- Only an enemy with no visible point at all is worth skipping for a moment.
+    local function none_visible()
+        if blocked then mod._occluded_until[target_unit] = survival_t + 0.1 end
     end
 
     local candidates, director_handled = director_candidates(target_unit)
     for i = 1, candidates and #candidates or 0 do
-        local position, score, visible, distance = evaluate(candidates[i].position, true)
+        local zone = candidates[i].name
+        local is_locked = zone == locked_zone
+        local position, score, visible, distance = evaluate(candidates[i].position, is_locked)
         if visible then
-            if within_fov(position, distance) then return position, score, true, distance end
-            return nil
+            if within_fov(position, distance) then return position, score, true, distance, zone end
+            -- The held zone left the FOV: unlock instead of sliding to another part of the body.
+            if is_locked then return nil end
         end
     end
-    if director_handled then return nil, nil, "immune" end
+    if director_handled then
+        none_visible()
+        return nil, nil, "immune"
+    end
 
     local nodes = AIM_NODES[aim_location] or AIM_NODES.head
     local aim_position
@@ -1527,11 +1770,13 @@ local function target_metrics(
     if visible then
         return position, score, true, distance
     end
-    return first_position, first_score, false, first_distance
+    none_visible()
+    return nil
 end
 
 local function clear_aim_lock()
     locked_target = nil
+    mod._locked_zone = nil
     locked_position = nil
     locked_mode = nil
 end
@@ -1548,45 +1793,113 @@ local function set_aim_preview(target, position, mode, distance)
     end
 end
 
+mod._occluded_until = setmetatable({}, { __mode = "k" })
+mod._scan_items = {}
+mod._scan_order = function(a, b) return a.bound > b.bound end
+
+-- Lists living enemies that could be picked, best possible score first. Checking hit zones and
+-- line of sight costs far more, so the scan stops once no remaining enemy can beat its best.
+mod._scan_candidates = function(origin, camera_forward, distance_limit, fov, mode)
+    local items = mod._scan_items
+    local count = 0
+    local origin_x, origin_y, origin_z = Vector3.to_elements(origin)
+    local forward_x, forward_y, forward_z = Vector3.to_elements(camera_forward)
+    local needs_fov = mode ~= "rage" and mode ~= "preview"
+    for unit, height in pairs(aim_target_map) do
+        local occluded_until = mod._occluded_until[unit]
+        if HEALTH_ALIVE and HEALTH_ALIVE[unit]
+            and not (occluded_until and survival_t < occluded_until
+                and survival_t >= occluded_until - 0.1) then
+            local x, y, z = Vector3.to_elements(Unit.world_position(unit, 1))
+            x, y, z = x - origin_x, y - origin_y, z + height * 0.5 - origin_z
+            local distance = math.sqrt(x * x + y * y + z * z)
+            -- Every aim point lies within this distance of the body's centre.
+            local reach = height * 0.75 + 1
+            local nearest = math.max(distance - reach, 0)
+            local dot = 1
+            if nearest > 0 then
+                local center = (x * forward_x + y * forward_y + z * forward_z) / distance
+                local angle = math.acos(math.clamp(center, -1, 1)) - math.asin(reach / distance)
+                dot = angle > 0 and math.cos(angle) or 1
+            end
+            local possible
+            if needs_fov then
+                possible = dot >= math.cos(math.rad(effective_aim_fov(fov, nearest)))
+            else
+                possible = dot > 0
+            end
+            if possible and nearest <= distance_limit then
+                local range = 1 - nearest / distance_limit
+                count = count + 1
+                local item = items[count]
+                if not item then
+                    item = {}
+                    items[count] = item
+                end
+                item.unit = unit
+                item.bound = mode == "rage" and danger_score(unit) * 0.5 + dot * 0.3 + range * 0.2
+                    or dot + range * 0.001
+            end
+        end
+    end
+    for i = #items, count + 1, -1 do items[i] = nil end
+    table.sort(items, mod._scan_order)
+    return items
+end
+
 local function select_aim_target(
-    physics_world, origin, camera_forward, distance_limit, fov, dt,
+    physics_world, origin, camera_forward, distance_limit, fov,
     preferred_target, mode, on_screen, allow_scan
 )
     mode = mode or "aim"
     if locked_mode and locked_mode ~= mode then clear_aim_lock() end
+    local lost_target
     local current_position, current_score, current_visible, current_distance
     if locked_target then
         if not HEALTH_ALIVE or not HEALTH_ALIVE[locked_target] then
             clear_aim_lock()
         else
-            current_position, current_score, current_visible, current_distance = target_metrics(
+            local zone
+            current_position, current_score, current_visible, current_distance, zone = target_metrics(
                 physics_world, locked_target, origin, camera_forward,
-                distance_limit, fov, mode == "rage" or mode == "preview", mode, on_screen
+                distance_limit, fov, mode == "rage" or mode == "preview", mode, on_screen, mod._locked_zone
             )
-            if current_visible ~= true then clear_aim_lock() end
+            mod._locked_zone = zone
+            if current_visible ~= true then
+                lost_target = locked_target
+                clear_aim_lock()
+            end
         end
     end
 
-    local best_unit, best_position, best_score, best_distance
+    local best_unit, best_position, best_score, best_distance, best_zone
     if not locked_target and allow_scan ~= false then
-        if mode == "aim" and preferred_target and aim_target_map[preferred_target] then
-            local position, score, visible, distance = target_metrics(
+        if mode == "aim" and preferred_target ~= lost_target
+            and preferred_target and aim_target_map[preferred_target] then
+            local position, score, visible, distance, zone = target_metrics(
                 physics_world, preferred_target, origin, camera_forward,
                 distance_limit, fov, false, mode, on_screen
             )
             if visible == true then
                 best_unit, best_position, best_score, best_distance = preferred_target, position, score, distance
+                best_zone = zone
             end
         end
         if not best_unit then
-            for target_unit in pairs(aim_target_map) do
-                local position, score, visible, distance = target_metrics(
-                    physics_world, target_unit, origin, camera_forward,
-                    distance_limit, fov, mode == "rage" or mode == "preview", mode, on_screen
-                )
-                if visible == true and (not best_score or score > best_score or
-                   score == best_score and distance < best_distance) then
-                    best_unit, best_position, best_score, best_distance = target_unit, position, score, distance
+            local items = mod._scan_candidates(origin, camera_forward, distance_limit, fov, mode)
+            for i = 1, #items do
+                if best_score and best_score > items[i].bound then break end
+                local target_unit = items[i].unit
+                if target_unit ~= lost_target then
+                    local position, score, visible, distance, zone = target_metrics(
+                        physics_world, target_unit, origin, camera_forward,
+                        distance_limit, fov, mode == "rage" or mode == "preview", mode, on_screen
+                    )
+                    if visible == true and (not best_score or score > best_score or
+                       score == best_score and distance < best_distance) then
+                        best_unit, best_position, best_score, best_distance = target_unit, position, score, distance
+                        best_zone = zone
+                    end
                 end
             end
         end
@@ -1595,6 +1908,7 @@ local function select_aim_target(
     if best_unit and not locked_target then
         locked_target = best_unit
         locked_mode = mode
+        mod._locked_zone = best_zone
         locked_position = Vector3Box(best_position)
         current_position, current_visible, current_distance = best_position, true, best_distance
     end
@@ -1602,6 +1916,25 @@ local function select_aim_target(
 
     locked_position:store(current_position)
     return locked_position:unbox(), current_visible, locked_target, current_distance
+end
+
+-- Shows what a wrong lock was on, and how far the raw hitbox is from the visible skeleton.
+mod._log_aim_lock = function(target, position, distance, mode)
+    local unit_data = ScriptUnit.has_extension(target, "unit_data_system")
+    local breed = unit_data and unit_data:breed()
+    local gap = "unknown"
+    pcall(function()
+        local hitbox = native_vector(HitZone.hit_zone_center_of_mass(target, "head", true))
+        gap = string.format("%.2f",
+            Vector3.length(hitbox - mod._zone_position(target, unit_data, "head")))
+    end)
+    local x, y, z = Vector3.to_elements(position)
+    local root_x, root_y, root_z = Vector3.to_elements(Unit.world_position(target, 1))
+    mod:info(string.format(
+        "[Aim] Aim lock %s breed=%s distance=%.1f aim=(%.1f, %.1f, %.1f) root=(%.1f, %.1f, %.1f) hitbox_gap=%s",
+        mode, breed and breed.name or "unknown", distance or 0,
+        x, y, z, root_x, root_y, root_z, gap
+    ))
 end
 
 local function aim_at_position(player, first_person, target_position, dt, smoothness)
@@ -1682,18 +2015,19 @@ local function register_threat(
     kind, source, target, category, commit_t, impact_t, danger_position, phase,
     exact_reaction_t
 )
+    if not mod._runtime_active() then return end
     local player_unit = local_player_unit()
     if not source or target ~= player_unit then return end
     commit_t = commit_t or survival_t
     impact_t = math.max(impact_t or commit_t, commit_t)
-    -- ponytail: audio fallbacks have no attack id; group one cue burst after a real dodge.
+    -- ponytail: audio fallbacks have no attack id; upgrade when a stable attack id is available.
     if phase == "melee_audio_cue"
         and commit_t < (mod._fallback_dodge_suppressed_until[source] or 0) then
         return
     end
     if active_threat and commit_t > active_threat.impact_t + 0.05 then clear_active_threat() end
     local previous_t = threat_seen_at[source]
-    if previous_t and commit_t - previous_t < 0.2 then return end
+    if previous_t and commit_t >= previous_t and commit_t - previous_t < 0.2 then return end
     threat_seen_at[source] = commit_t
     if exact_reaction_t and active_threat and active_threat.source == source
         and active_threat.kind == kind and active_threat.reacted
@@ -1726,20 +2060,25 @@ local function register_threat(
     local chosen = Survival.prefer_threat(active_threat, candidate)
     if chosen ~= active_threat then
         clear_active_threat(true)
+        if requested_defense and requested_defense.source ~= candidate.source then
+            requested_defense = nil
+        end
         active_threat = candidate
         active_threat.reaction_t = exact_reaction_t or Survival.reaction_time(
             kind, commit_t, impact_t, reaction_timing
         ) or commit_t
         set_threat_marker(active_threat, string.upper(kind))
-        local source_position = native_vector(Unit.world_position(source, 1))
-        local target_position = native_vector(Unit.world_position(target, 1))
-        local distance = source_position and target_position
-            and Vector3.length(source_position - target_position) or -1
-        debug_survival(string.format(
-            "%s target=%s phase=%s commit=%.3f impact=%.3f react=%.3f distance=%.2f",
-            kind, tostring(target), active_threat.phase, commit_t, impact_t,
-            active_threat.reaction_t, distance
-        ))
+        if enable_survival_debug and mod.info then
+            local source_position = native_vector(Unit.world_position(source, 1))
+            local target_position = native_vector(Unit.world_position(target, 1))
+            local distance = source_position and target_position
+                and Vector3.length(source_position - target_position) or -1
+            debug_survival(string.format(
+                "%s target=%s phase=%s commit=%.3f impact=%.3f react=%.3f distance=%.2f",
+                kind, tostring(target), active_threat.phase, commit_t, impact_t,
+                active_threat.reaction_t, distance
+            ))
+        end
     end
 end
 
@@ -1779,18 +2118,25 @@ local function enemy_targets_player(unit, player_unit)
         or replicated_target(unit) == player_unit
 end
 
-local function nearby_enemy_geometry(player_position, radius)
+mod._enemy_running_action = function(unit, player_unit)
+    if not enemy_targets_player(unit, player_unit) then return nil end
+    local behavior = ScriptUnit.has_extension(unit, "behavior_system")
+    local running_action = behavior and behavior.running_action
+    if not running_action then return nil end
+    local ok, action = pcall(running_action, behavior)
+    return ok and type(action) == "string" and action or nil
+end
+
+local function nearby_enemy_geometry(player_position, player_rotation, radius)
     local distances, quadrants = {}, {}
     local player_unit = local_player_unit()
+    local forward = Quaternion.forward(player_rotation)
+    local forward_x, forward_y = Vector3.to_elements(forward)
     for unit in pairs(aim_target_map) do
         if HEALTH_ALIVE and HEALTH_ALIVE[unit] then
-            local behavior = enemy_targets_player(unit, player_unit)
-                and ScriptUnit.has_extension(unit, "behavior_system")
-            local running_action = behavior and behavior.running_action
-            local ok, action = false, nil
-            if running_action then ok, action = pcall(running_action, behavior) end
-            local melee = ok and type(action) == "string"
-                and not action:find("shoot", 1, true) and not action:find("throw", 1, true)
+            local action = mod._enemy_running_action(unit, player_unit)
+            local melee = action and not action:find("shoot", 1, true)
+                and not action:find("throw", 1, true)
                 and (action:find("melee", 1, true) or action:find("attack", 1, true))
             local position = melee and native_vector(Unit.world_position(unit, 1))
             if position then
@@ -1799,9 +2145,11 @@ local function nearby_enemy_geometry(player_position, radius)
                 if distance <= radius then
                     distances[#distances + 1] = distance
                     local x, y = Vector3.to_elements(offset)
-                    local quadrant = math.abs(x) > math.abs(y)
-                        and (x >= 0 and "right" or "left")
-                        or (y >= 0 and "front" or "back")
+                    local front = x * forward_x + y * forward_y
+                    local side = forward_y * x - forward_x * y
+                    local quadrant = math.abs(side) > math.abs(front)
+                        and (side >= 0 and "right" or "left")
+                        or (front >= 0 and "front" or "back")
                     quadrants[quadrant] = true
                 end
             end
@@ -1815,26 +2163,19 @@ end
 local function has_active_ranged_attack(player_unit)
     for unit in pairs(aim_target_map) do
         if HEALTH_ALIVE and HEALTH_ALIVE[unit] then
-            if enemy_targets_player(unit, player_unit) then
-                local behavior = ScriptUnit.has_extension(unit, "behavior_system")
-                local running_action = behavior and behavior.running_action
-                local ok, action = false, nil
-                if running_action then ok, action = pcall(running_action, behavior) end
-                if ok and type(action) == "string"
-                    and (action:find("shoot", 1, true) or action:find("throw", 1, true)) then
-                    return true
-                end
+            local action = mod._enemy_running_action(unit, player_unit)
+            if action and (action:find("shoot", 1, true) or action:find("throw", 1, true)) then
+                return true
             end
         end
     end
     return false
 end
 
-local function update_resource_governor(player_unit, first_person)
+local function update_resource_governor(player_unit, first_person, context)
     governor_suppress_fire = false
     requested_vent = nil
     if not enable_resource_governor then return end
-    local context = current_weapon_context(player_unit)
     local unit_data = context.unit_data
     if not unit_data then
         warn_once("governor", "Resource Governor disabled: player unit data is unavailable")
@@ -1873,7 +2214,7 @@ local function update_resource_governor(player_unit, first_person)
 
     if enable_auto_vent and value >= target and not active_threat
         and not has_active_ranged_attack(player_unit) then
-        local nearby = nearby_enemy_geometry(first_person.position, 6)
+        local nearby = nearby_enemy_geometry(first_person.position, first_person.rotation, 6)
         local safe = #nearby == 0
         local heat_is_safe = kind ~= "heat" or heat_config and not heat_config.vent_damage_profile
         if safe and heat_is_safe and context.action_inputs.vent then
@@ -1888,16 +2229,18 @@ local function update_survival(player_unit, first_person, t)
     if active_threat and t > active_threat.impact_t + 0.05 then clear_active_threat() end
 
     for unit, data in pairs(unit_data_map) do
-        local network_target = replicated_target(unit)
-        if (data.breed_name == "chaos_hound" or data.breed_name == "chaos_armored_hound")
+        if data.is_hound
             and HEALTH_ALIVE and HEALTH_ALIVE[unit] then
             local blackboard = BLACKBOARDS and BLACKBOARDS[unit]
             local pounce = blackboard and blackboard.pounce
-            if pounce and pounce.started_leap then
+            local leap_started = pounce and pounce.started_leap == true
+            if leap_started and not data.hound_leap_active then
                 local target = pounce.target_unit or pounce.pounce_target
                     or blackboard.perception and blackboard.perception.target_unit
                 register_threat("hound", unit, target, "disabling", t, t + 0.35, nil, "leap")
             end
+            data.hound_leap_active = leap_started
+            local network_target = replicated_target(unit)
             local locomotion = ScriptUnit.has_extension(unit, "locomotion_system")
             local position = native_vector(Unit.world_position(unit, 1))
             local velocity = locomotion and locomotion.current_velocity
@@ -1914,8 +2257,9 @@ local function update_survival(player_unit, first_person, t)
                 end
             end
         end
-        if data.breed_name and data.breed_name:gsub("_mutator$", "") == "cultist_mutant"
+        if data.is_mutant
             and HEALTH_ALIVE and HEALTH_ALIVE[unit] then
+            local network_target = replicated_target(unit)
             local locomotion = ScriptUnit.has_extension(unit, "locomotion_system")
             local position = native_vector(Unit.world_position(unit, 1))
             local velocity = locomotion and locomotion.current_velocity
@@ -1932,9 +2276,10 @@ local function update_survival(player_unit, first_person, t)
                 end
             end
         end
-        if data.breed_name == "cultist_flamer" or data.breed_name == "renegade_flamer" then
+        if data.is_flamer then
+            local network_target = HEALTH_ALIVE and HEALTH_ALIVE[unit]
+                and replicated_target(unit)
             local flamer_active = network_target == player_unit
-                and HEALTH_ALIVE and HEALTH_ALIVE[unit]
                 and replicated_field(unit, "state") == 3
             if flamer_active and not data.flamer_active then
                 register_threat(
@@ -1946,7 +2291,8 @@ local function update_survival(player_unit, first_person, t)
         end
     end
 
-    local context = current_weapon_context(player_unit)
+    local context = (enable_guard_brain or enable_resource_governor)
+        and current_weapon_context(player_unit)
     if active_threat then
         local remaining = math.max(active_threat.impact_t - t, 0)
         active_threat.time_left = remaining
@@ -1981,7 +2327,9 @@ local function update_survival(player_unit, first_person, t)
     if enable_guard_brain and context.can_block
         and not requested_defense and t >= next_guard_push_t then
         local stamina = context.unit_data and context.unit_data:read_component("stamina")
-        local distances, safe_retreat = nearby_enemy_geometry(first_person.position, 4)
+        local distances, safe_retreat = nearby_enemy_geometry(
+            first_person.position, first_person.rotation, 4
+        )
         if Survival.should_push(
             distances, stamina and stamina.current_fraction or 0, stamina_reserve, safe_retreat
         ) then
@@ -1993,7 +2341,7 @@ local function update_survival(player_unit, first_person, t)
             next_guard_push_t = t + 1
         end
     end
-    update_resource_governor(player_unit, first_person)
+    update_resource_governor(player_unit, first_person, context)
 end
 
 mod:hook_safe("BtShootNetAction", "_start_shooting", function(self, unit, scratchpad)
@@ -2064,6 +2412,7 @@ mod:hook_safe("BtMeleeAttackAction", "_start_attack_anim", function(
 end)
 
 local function nearest_network_attacker(position, breed_filter)
+    if not mod._runtime_active() then return nil end
     local player_unit = local_player_unit()
     position = position and native_vector(position)
         or player_unit and native_vector(Unit.world_position(player_unit, 1))
@@ -2138,7 +2487,7 @@ mod:hook_safe("FxSystem", "rpc_trigger_wwise_event", function(
 end)
 
 mod:hook_safe("FxSystem", "rpc_start_template_effect", function(
-    self, channel_id, buffer_index, template_id, optional_unit_id
+    self, channel_id, handler_id, buffer_index, template_id, optional_unit_id
 )
     local template_name = NetworkLookup and NetworkLookup.effect_templates
         and NetworkLookup.effect_templates[template_id]
@@ -2169,6 +2518,51 @@ mod:hook_safe("PlayerUnitFxExtension", "rpc_play_exclusive_player_sound", functi
 end)
 
 local semi_auto_pressed_action_t = setmetatable({}, { __mode = "k" })
+mod._survival_input_actions = {
+    "dodge", "action_one_hold", "action_one_pressed", "action_two_hold",
+    "wield_1", "wield_2", "weapon_reload_hold", "weapon_extra_hold",
+}
+mod._move_actions = { "move_forward", "move_backward", "move_left", "move_right" }
+
+mod._reset_transient_runtime = function()
+    aimbot_held, triggerbot_held, rage_held = false, false, false
+    mod._rapid_fire_held = false
+    mod._rapid_fire_active = false
+    mod._runtime_player_unit = nil
+    physical_action_one_hold = nil
+    requested_auto_fire_mode, requested_auto_fire_until = nil, nil
+    requested_defense, requested_vent = nil, nil
+    governor_suppress_fire = false
+    hud_aim_mode = nil
+    companion_target = nil
+    companion_next_scan_t = 0
+    companion_waiting_for_damage = false
+    companion_wait_deadline_t = 0
+    auto_whistle_pending_target = nil
+    auto_whistle_used_target = nil
+    auto_whistle_hold_until = nil
+    mod._novitiate_mark_next_t = 0
+    mod._next_active_preview_t = 0
+    table.clear(mod._occluded_until)
+    mod._logged_lock = nil
+    next_smart_target_refresh_t = 0
+    next_preview_scan_t = 0
+    next_guard_push_t = 0
+    survival_t = 0
+    clear_aim_lock()
+    set_aim_preview(nil, nil, nil, nil)
+    clear_active_threat(true)
+    table.clear(companion_attackers)
+    table.clear(semi_auto_pressed_action_t)
+    table.clear(threat_seen_at)
+    table.clear(mod._fallback_dodge_suppressed_until)
+    table.clear(resource_history)
+    table.clear(director_score_cache)
+    mod._director_profile_resolved = false
+    mod._tick_template_resolved = false
+    mod._director_profile = nil
+    mod._director_lerp_values = nil
+end
 
 local function activation_is_held_in_cache(
     activation, custom_held, controller_action, lookup, input_cache, index
@@ -2199,19 +2593,15 @@ local function set_cached_input(lookup, input_cache, index, action, value)
 end
 
 local function has_physical_survival_input(lookup, input_cache, index)
-    local actions = {
-        "dodge", "action_one_hold", "action_one_pressed", "action_two_hold",
-        "wield_1", "wield_2", "weapon_reload_hold", "weapon_extra_hold",
-    }
-    for i = 1, #actions do
-        local value = cached_input(lookup, input_cache, index, actions[i])
+    for i = 1, #mod._survival_input_actions do
+        local value = cached_input(lookup, input_cache, index, mod._survival_input_actions[i])
         if value == true or type(value) == "number" and value ~= 0 then return true end
     end
     return false
 end
 
 local function physical_move_action(lookup, input_cache, index)
-    for _, action in ipairs({ "move_forward", "move_backward", "move_left", "move_right" }) do
+    for _, action in ipairs(mod._move_actions) do
         local value = cached_input(lookup, input_cache, index, action)
         if value == true or type(value) == "number" and value ~= 0 then return action end
     end
@@ -2270,6 +2660,7 @@ mod:hook("HumanInputHandler", "_parse_input", function(
     func, self, input_cache, input_service, index
 )
     func(self, input_cache, input_service, index)
+    if not mod._runtime_active() then return end
 
     local lookup = self._action_lookup
     local hold_index = lookup and lookup.action_one_hold
@@ -2341,6 +2732,10 @@ mod:hook("HumanInputHandler", "_parse_input", function(
         )
     end
     if generated_fire and governor_suppress_fire then generated_fire = false end
+    if generated_fire then
+        local wielded_data = ScriptUnit.has_extension(player_unit, "unit_data_system")
+        generated_fire = wielded_data and mod._can_generate_fire(wielded_data) or false
+    end
     if requested_auto_fire_mode and not generated_fire then
         requested_auto_fire_mode = nil
         requested_auto_fire_until = nil
@@ -2374,9 +2769,10 @@ mod:hook("HumanInputHandler", "_parse_input", function(
         or action_inputs.shoot and "shoot"
     if not hip_action then return end
     local action_two_index = lookup.action_two_hold
-    local action = action_two_index and input_cache[action_two_index][index]
-        and action_inputs.zoom_shoot
-        and "zoom_shoot" or hip_action
+    local alternate_fire = unit_data:read_component("alternate_fire")
+    local zoomed = alternate_fire and alternate_fire.is_active
+        or action_two_index and input_cache[action_two_index][index]
+    local action = zoomed and action_inputs.zoom_shoot and "zoom_shoot" or hip_action
     local input_sequence = action_inputs[action] and action_inputs[action].input_sequence
     local press_driven = false
     for i = 1, input_sequence and #input_sequence or 0 do
@@ -2403,45 +2799,61 @@ mod:hook_safe("ActionInputParser", "mispredict_happened", function(self)
     end
 end)
 
-if mod._action_handler then
-    mod:hook(mod._action_handler, "_calculate_time_scale", function(func, self, action_settings)
-        local time_scale = func(self, action_settings)
-        local player = Managers.player and Managers.player:local_player(1)
-        if not player or self._unit ~= player.player_unit then return time_scale end
-        local kind = action_settings and action_settings.kind
-        if mod._rapid_fire_active and kind and kind:find("^shoot") then
-            return time_scale * mod._rapid_fire_speed
-        end
-        if mod._quick_reload_enabled and (kind == "reload_state" or kind == "reload_shotgun") then
-            return time_scale * mod._quick_reload_speed
-        end
-        return time_scale
+-- DMF calls back on every later require of the file, even for a table it already
+-- passed in, so remember which tables are hooked to avoid rehook warnings.
+function mod._hook_required_file(path, method, handler)
+    local hooked = {}
+    mod:hook_require(path, function(instance)
+        if hooked[instance] then return end
+        hooked[instance] = true
+        mod:hook(instance, method, handler)
     end)
 end
 
-if mod._action_shoot then
-    mod:hook(mod._action_shoot, "_fire_rate_settings", function(func, self)
-        local settings = func(self)
-        local player = Managers.player and Managers.player:local_player(1)
-        if not mod._rapid_fire_active
-            or not player or self._player_unit ~= player.player_unit then
-            return settings
-        end
-        local rapid_settings = {}
-        for key, value in pairs(settings) do rapid_settings[key] = value end
-        if rapid_settings.fire_time then
-            rapid_settings.fire_time = rapid_settings.fire_time / mod._rapid_fire_speed
-        end
-        if rapid_settings.auto_fire_time then
-            rapid_settings.auto_fire_time = rapid_settings.auto_fire_time / mod._rapid_fire_speed
-        end
-        return rapid_settings
-    end)
-end
+mod._hook_required_file("scripts/utilities/action/action_handler", "_calculate_time_scale", function(func, self, action_settings)
+    local time_scale = func(self, action_settings)
+    if not mod._runtime_active() then return time_scale end
+    local player = Managers.player and Managers.player:local_player(1)
+    if not player or self._unit ~= player.player_unit then return time_scale end
+    local kind = action_settings and action_settings.kind
+    -- Speeding up a beam only cuts it short.
+    if mod._rapid_fire_active and kind and kind ~= "shoot_beam" and kind:find("^shoot") then
+        return time_scale * mod._rapid_fire_speed
+    end
+    if mod._quick_reload_enabled and (kind == "reload_state" or kind == "reload_shotgun") then
+        return time_scale * mod._quick_reload_speed
+    end
+    return time_scale
+end)
+
+mod._hook_required_file("scripts/extension_systems/weapon/actions/action_shoot", "_fire_rate_settings", function(func, self)
+    local settings = func(self)
+    if not mod._runtime_active() then return settings end
+    local player = Managers.player and Managers.player:local_player(1)
+    if not mod._rapid_fire_active
+        or not player or self._player_unit ~= player.player_unit then
+        return settings
+    end
+    -- Flames and beams spend ammo faster at a higher rate without extra damage.
+    local kind = self._action_settings and self._action_settings.kind
+    if kind == "shoot_beam" or kind == "flamer_gas" or kind == "flamer_gas_burst" then
+        return settings
+    end
+    local rapid_settings = {}
+    for key, value in pairs(settings) do rapid_settings[key] = value end
+    if rapid_settings.fire_time then
+        rapid_settings.fire_time = rapid_settings.fire_time / mod._rapid_fire_speed
+    end
+    if rapid_settings.auto_fire_time then
+        rapid_settings.auto_fire_time = rapid_settings.auto_fire_time / mod._rapid_fire_speed
+    end
+    return rapid_settings
+end)
 
 local function suppress_local_spread(self)
     local player = Managers.player and Managers.player:local_player(1)
-    return enable_no_spread and player and self._unit == player.player_unit
+    return mod._runtime_active() and enable_no_spread
+        and player and self._unit == player.player_unit
 end
 
 mod:hook("PlayerUnitWeaponSpreadExtension", "randomized_spread", function(
@@ -2469,7 +2881,8 @@ mod:hook(Recoil, "add_recoil", function(
     movement_state_component, locomotion_component, inair_state_component, fp_rotation, unit
 )
     local player = Managers.player and Managers.player:local_player(1)
-    if enable_no_recoil and player and unit == player.player_unit then return end
+    if mod._runtime_active() and enable_no_recoil
+        and player and unit == player.player_unit then return end
     return func(t, recoil_template, recoil_component, recoil_control_component,
         movement_state_component, locomotion_component, inair_state_component, fp_rotation, unit)
 end)
@@ -2478,7 +2891,7 @@ local function local_recoil_offset(func, recoil_template, read_recoil_component,
     local player = Managers.player and Managers.player:local_player(1)
     local first_person = player and player.player_unit
         and ScriptUnit.has_extension(player.player_unit, "first_person_system")
-    if enable_no_recoil and first_person
+    if mod._runtime_active() and enable_no_recoil and first_person
         and read_recoil_component == first_person._recoil_component then return 0, 0 end
     return func(recoil_template, read_recoil_component, ...)
 end
@@ -2487,29 +2900,49 @@ mod:hook(Recoil, "first_person_offset", local_recoil_offset)
 mod:hook(Recoil, "weapon_offset", local_recoil_offset)
 
 mod:hook_safe("PlayerUnitFirstPersonExtension", "fixed_update", function(self, unit, dt, t, frame)
-    if not dt or dt <= 0 then return end
+    if not mod._runtime_active() or not dt or dt <= 0 then return end
 
     requested_auto_fire_mode = nil
     requested_auto_fire_until = nil
 
     local player = Managers.player and Managers.player:local_player(1)
-    if not player or unit ~= player.player_unit or not player:unit_is_alive() then
-        hud_aim_mode = nil
-        clear_aim_lock()
+    if not player or not player.player_unit then
+        mod._reset_transient_runtime()
+        return
+    end
+    if unit ~= player.player_unit then return end
+    if not player:unit_is_alive() then
+        mod._reset_transient_runtime()
         return
     end
 
+    if mod._runtime_player_unit and mod._runtime_player_unit ~= unit then
+        mod._reset_transient_runtime()
+    end
+    mod._runtime_player_unit = unit
+
     local unit_data = ScriptUnit.has_extension(unit, "unit_data_system")
-    if not unit_data then return end
+    if not unit_data then
+        mod._reset_transient_runtime()
+        return
+    end
 
     local first_person = unit_data:read_component("first_person")
-    if not first_person or not first_person.position or not first_person.rotation then return end
+    if not first_person or not first_person.position or not first_person.rotation then
+        mod._reset_transient_runtime()
+        return
+    end
 
     local physics_world = World.physics_world(self._world)
     local visibility_origin = player_camera_position(player, first_person.position)
-    update_companion_target(unit, visibility_origin, physics_world, t)
+    update_companion_target(unit, first_person, visibility_origin, physics_world, t)
     update_auto_whistle_from_companion_state(unit)
+    mod._update_novitiate_mark(unit, unit_data, first_person, visibility_origin, physics_world, t)
     update_survival(unit, first_person, t)
+    mod._director_profile_resolved = false
+    mod._tick_template_resolved = false
+    mod._director_profile = nil
+    mod._director_lerp_values = nil
 
     local mode
     if activation_is_held(
@@ -2524,6 +2957,21 @@ mod:hook_safe("PlayerUnitFirstPersonExtension", "fixed_update", function(self, u
     elseif activation_is_held(
         aim_activation, aimbot_held, mod._controller_activations.aim, self._input_extension
     ) then
+        mode = "aim"
+    end
+    local weapon_action = unit_data:read_component("weapon_action")
+    local ability_template = weapon_action and weapon_action.template_name
+    if ability_template == "dauntless_syringe" then
+        -- The syringe picks a teammate from the crosshair, so never turn it to an enemy.
+        hud_aim_mode = nil
+        clear_aim_lock()
+        set_aim_preview(nil, nil, nil, nil)
+        return
+    end
+    local whip = ability_template == "dauntless_whip"
+    if whip and not mode and mod._enable_whip_aim
+        and (weapon_action.current_action_name == "action_aim_left"
+            or weapon_action.current_action_name == "action_aim_right") then
         mode = "aim"
     end
     hud_aim_mode = mode
@@ -2548,7 +2996,7 @@ mod:hook_safe("PlayerUnitFirstPersonExtension", "fixed_update", function(self, u
         local preview_fov = preview_mode == "trigger" and trigger_fov or aim_fov
         local preview_position, _, preview_target, preview_distance = select_aim_target(
             physics_world, visibility_origin, camera_forward,
-            aim_distance, preview_fov, dt, nil, "preview", on_screen, scan_preview
+            aim_distance, preview_fov, nil, "preview", on_screen, scan_preview
         )
         set_aim_preview(preview_target, preview_position, preview_mode, preview_distance)
         return
@@ -2574,23 +3022,40 @@ mod:hook_safe("PlayerUnitFirstPersonExtension", "fixed_update", function(self, u
     local melee_reach = melee_aim_reach(
         unit_data, activation_is_held("left_mouse", false, "off", self._input_extension)
     )
-    if melee_reach then distance_limit = math.min(distance_limit, melee_reach) end
+    local reach = whip and 6 or melee_reach or mod._ranged_reach(unit, unit_data)
+    if reach then distance_limit = math.min(distance_limit, reach) end
     local fov = mode == "trigger" and trigger_fov or aim_fov
     local target_position, visible, target, target_distance = select_aim_target(
         physics_world, visibility_origin, camera_forward,
-        distance_limit, fov, dt, preferred_target, mode, on_screen
+        distance_limit, fov, preferred_target, mode, on_screen
     )
     if target_position or mode == "rage" then
         set_aim_preview(target, target_position, mode, target_distance)
     else
+        -- Nothing to aim at yet: follow the last preview and look for a new one 10 times a second.
+        local next_scan_t = mod._next_active_preview_t or 0
+        local scan_preview = t >= next_scan_t or t < next_scan_t - 1
+        if scan_preview then
+            mod._next_active_preview_t = t + 0.1
+        elseif aim_preview_target then
+            locked_target, locked_mode = aim_preview_target, "preview"
+            locked_position = Vector3Box(visibility_origin)
+        end
         local preview_position, _, preview_target, preview_distance = select_aim_target(
             physics_world, visibility_origin, camera_forward,
-            aim_distance, fov, dt, nil, "preview", on_screen
+            aim_distance, fov, nil, "preview", on_screen, scan_preview
         )
         set_aim_preview(preview_target, preview_position, mode, preview_distance)
         clear_aim_lock()
     end
-    if not target_position then return end
+    if not target_position then
+        mod._logged_lock = nil
+        return
+    end
+    if enable_survival_debug and target ~= mod._logged_lock then
+        mod._logged_lock = target
+        mod._log_aim_lock(target, target_position, target_distance, mode)
+    end
 
     local smoothness = mode == "rage" and rage_smoothness
         or mode == "trigger" and trigger_smoothness
@@ -2622,30 +3087,16 @@ mod:hook_safe("InteracteeExtension", "init", function(self, extension_init_conte
     add_pickup_esp(unit)
 end)
 
+mod:hook_safe("InteracteeExtension", "set_used", function(self)
+    local unit = self and self._unit
+    if not unit then return end
+    kill_pickup_marker(unit)
+    pickup_unit_data[unit] = nil
+end)
+
 local function teardown_runtime(for_reload)
     mod.enabled = false
-    aimbot_held, triggerbot_held, rage_held = false, false, false
-    mod._rapid_fire_held = false
-    mod._rapid_fire_active = false
-    physical_action_one_hold = nil
-    requested_auto_fire_mode, requested_auto_fire_until = nil, nil
-    requested_defense, requested_vent = nil, nil
-    governor_suppress_fire = false
-    hud_aim_mode = nil
-    companion_target = nil
-    companion_waiting_for_damage = false
-    companion_wait_deadline_t = 0
-    auto_whistle_pending_target = nil
-    auto_whistle_used_target = nil
-    auto_whistle_hold_until = nil
-    next_preview_scan_t = 0
-    clear_aim_lock()
-    set_aim_preview(nil, nil, nil, nil)
-    clear_active_threat()
-    table.clear(companion_attackers)
-    table.clear(semi_auto_pressed_action_t)
-    table.clear(mod._fallback_dodge_suppressed_until)
-    table.clear(resource_history)
+    mod._reset_transient_runtime()
 
     for unit, data in pairs(unit_data_map) do
         remove_outline(unit, data)
@@ -2695,6 +3146,7 @@ end
 
 mod.on_enabled = function()
     mod.enabled = true
+    mod._reset_transient_runtime()
     refresh_settings()
     attach_live_world_markers()
     discover_existing_units()

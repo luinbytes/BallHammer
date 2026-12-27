@@ -5,7 +5,7 @@ return {
     visuals_category = { en = "Visuals and HUD" },
     aim_category = { en = "Aim Assistance" },
     defense_category = { en = "Defense and Survival" },
-    utility_category = { en = "Weapon and Companion" },
+    utility_category = { en = "Weapon, Companion and Class" },
 
     esp_settings = { en = "ESP" },
     enable_outlines = { en = "Enemy Outlines" },
@@ -120,6 +120,10 @@ return {
     enable_companion_target = { en = "Auto-Target Specials" },
     companion_distance = { en = "Auto-Target Distance (m)" },
     enable_auto_whistle = { en = "Auto-Use Dog EMP" },
+    novitiate_settings = { en = "Sister Novitiate" },
+    enable_whip_aim = { en = "Whip Auto-Aim" },
+    enable_novitiate_mark = { en = "Auto-Mark Specials (Uses Faith)" },
+    novitiate_mark_reserve = { en = "Faith to Keep" },
 
     hud_settings = { en = "Tactical HUD" },
     show_system_status = { en = "System Status Panel" },
@@ -127,4 +131,5 @@ return {
     threat_compass_range = { en = "Threat Compass Range (m)" },
     show_player_list = { en = "Squad Player List" },
     hud_opacity = { en = "Tactical HUD Opacity (%%)" },
+    enable_ui_motion = { en = "Animate HUD Transitions" },
 }

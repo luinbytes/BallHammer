@@ -14,12 +14,17 @@ local COMPASS_HALF = COMPASS_WIDTH * 0.5 - 64
 local THREAT_SCAN_INTERVAL = 0.1
 local STATUS_INTERVAL = 0.1
 local PLAYER_INTERVAL = 0.25
+local COMPASS_MOTION_DURATION = 0.09
+local COMPASS_REAR_THRESHOLD = 0.88
 local TONE_COLORS = {
     idle = { 255, 128, 137, 148 },
     ready = { 255, 105, 220, 145 },
     active = { 255, 255, 194, 70 },
     danger = { 255, 255, 82, 82 },
 }
+local THREAT_TEXT_COLOR = { 255, 255, 225, 225 }
+local THREAT_DISTANCE_COLOR = { 220, 170, 180, 190 }
+local HEADER_NAMES = { "status_header", "player_header" }
 local CLASS_NAMES = {
     veteran = "Veteran",
     zealot = "Zealot",
@@ -28,10 +33,18 @@ local CLASS_NAMES = {
     adamant = "Arbites",
     broker = "Hive Scum",
     cryptic = "Skitarii",
+    dauntless = "Novitiate",
 }
 
 local function visible(content)
     return content.visible
+end
+
+-- An empty cached text may never get an ID to update later, so hide it instead.
+local function visible_text(value_id)
+    return function(content)
+        return content.visible and content[value_id] ~= ""
+    end
 end
 
 local function rect(color, offset, size)
@@ -131,7 +144,7 @@ local widgets = {
             pass_type = "text",
             value_id = "text",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("text"),
             style_id = "text",
             style = text_style(13, "center", { 255, 255, 225, 225 }, { 0, 0, 3 }),
         },
@@ -154,7 +167,7 @@ local widgets = {
             pass_type = "text",
             value_id = "summary",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("summary"),
             style_id = "summary",
             style = text_style(9, "left", { 190, 170, 180, 190 }, { 10, -13, 2 }),
         },
@@ -221,7 +234,7 @@ for i = 1, 5 do
             pass_type = "text",
             value_id = "label",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("label"),
             style_id = "label",
             style = text_style(11, "left", { 255, 223, 226, 230 }, { 9, 0, 2 }),
         },
@@ -229,7 +242,7 @@ for i = 1, 5 do
             pass_type = "text",
             value_id = "key",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("key"),
             style_id = "key",
             style = text_style(10, "center", { 255, 152, 161, 171 }, { 0, 0, 2 }),
         },
@@ -237,7 +250,7 @@ for i = 1, 5 do
             pass_type = "text",
             value_id = "state",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("state"),
             style_id = "state",
             style = text_style(10, "right", { 255, 128, 137, 148 }, { -9, 0, 2 }),
         },
@@ -257,7 +270,7 @@ for i = 1, MAX_THREATS do
             pass_type = "text",
             value_id = "text",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("text"),
             style_id = "text",
             style = text_style(10, "center", { 255, 255, 225, 225 }, { 0, -5, 2 }),
         },
@@ -265,7 +278,7 @@ for i = 1, MAX_THREATS do
             pass_type = "text",
             value_id = "distance",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("distance"),
             style_id = "distance",
             style = text_style(8, "center", { 220, 170, 180, 190 }, { 0, 6, 2 }),
         },
@@ -290,7 +303,7 @@ for i = 1, MAX_PLAYERS do
             pass_type = "text",
             value_id = "name",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("name"),
             style_id = "name",
             style = text_style(12, "left", { 255, 255, 255, 255 }, { 9, -8, 2 }),
         },
@@ -298,7 +311,7 @@ for i = 1, MAX_PLAYERS do
             pass_type = "text",
             value_id = "class",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("class"),
             style_id = "class",
             style = text_style(10, "right", { 255, 215, 225, 235 }, { -9, -8, 2 }),
         },
@@ -306,7 +319,7 @@ for i = 1, MAX_PLAYERS do
             pass_type = "text",
             value_id = "stats",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("stats"),
             style_id = "stats",
             style = text_style(10, "left", { 255, 245, 245, 245 }, { 9, 8, 2 }),
         },
@@ -314,7 +327,7 @@ for i = 1, MAX_PLAYERS do
             pass_type = "text",
             value_id = "state",
             value = "",
-            visibility_function = visible,
+            visibility_function = visible_text("state"),
             style_id = "state",
             style = text_style(10, "right", { 255, 105, 220, 145 }, { -9, 8, 2 }),
         },
@@ -326,9 +339,21 @@ local Definitions = {
     widget_definitions = widgets,
 }
 
-local function set_color(color, source, alpha)
-    color[1] = math.floor(source[1] * alpha + 0.5)
-    color[2], color[3], color[4] = source[2], source[3], source[4]
+-- The game keeps this element's drawing until a widget is marked dirty, so every change
+-- must go through these.
+local function set_content(widget, key, value)
+    if widget.content[key] ~= value then
+        widget.content[key] = value
+        widget.dirty = true
+    end
+end
+
+local function set_color(widget, color, source, alpha)
+    local value = math.floor(source[1] * alpha + 0.5)
+    if color[1] ~= value or color[2] ~= source[2] or color[3] ~= source[3] or color[4] ~= source[4] then
+        color[1], color[2], color[3], color[4] = value, source[2], source[3], source[4]
+        widget.dirty = true
+    end
 end
 
 local function alive(unit)
@@ -346,7 +371,13 @@ local function boxed_position(box)
 end
 
 local function extension(unit, name)
-    return unit and ScriptUnit.has_extension(unit, name) or nil
+    return alive(unit) and ScriptUnit and ScriptUnit.has_extension
+        and ScriptUnit.has_extension(unit, name) or nil
+end
+
+local function motion_enabled()
+    local getter = mod.get_ui_motion_enabled
+    return type(getter) ~= "function" or getter() ~= false
 end
 
 local function in_mission()
@@ -372,12 +403,36 @@ function BallHammerThreatHud:init(parent, draw_layer, start_scale)
     self._selected_threats = {}
     self._display_threats = {}
     self._player_candidates = {}
+    self._threat_count = 0
+    self._compass_motion = setmetatable({}, { __mode = "k" })
     self._last_opacity = nil
-    self._compass_visible = nil
+end
+
+function BallHammerThreatHud:set_visible(is_visible, ui_renderer, use_retained_mode)
+    if not use_retained_mode then return end
+    if is_visible then
+        self:set_dirty()
+    else
+        for i = 1, #self._widgets do UIWidget.destroy(ui_renderer, self._widgets[i]) end
+    end
+end
+
+-- The game only frees a cached pass it has seen visible on an earlier frame, so one shown for a
+-- single frame would stay on screen. Anything holding an ID after drawing is visible: say so.
+function BallHammerThreatHud:_draw_widgets(dt, t, input_service, ui_renderer, render_settings)
+    BallHammerThreatHud.super._draw_widgets(self, dt, t, input_service, ui_renderer, render_settings)
+    for i = 1, #self._widgets do
+        local passes = self._widgets[i].passes
+        for j = 1, #passes do
+            local data = passes[j].data
+            if data and (data.retained_id or data.retained_ids) then data.visible = true end
+        end
+    end
 end
 
 function BallHammerThreatHud:_apply_opacity(opacity)
     if opacity == self._last_opacity then return end
+    for _, widget in pairs(self._widgets_by_name) do widget.dirty = true end
     self._last_opacity = opacity
     local alpha = math.max(0.2, math.min(1, opacity / 100))
     self._opacity_alpha = alpha
@@ -395,8 +450,8 @@ function BallHammerThreatHud:_apply_opacity(opacity)
         style.text.text_color[1] = math.floor(255 * alpha)
         style.distance.text_color[1] = math.floor(220 * alpha)
     end
-    for _, name in ipairs({ "status_header", "player_header" }) do
-        local style = self._widgets_by_name[name].style
+    for i = 1, #HEADER_NAMES do
+        local style = self._widgets_by_name[HEADER_NAMES[i]].style
         style.background.color[1] = math.floor(190 * alpha)
         if style.accent then style.accent.color[1] = math.floor(255 * alpha) end
         style.text.text_color[1] = math.floor(255 * alpha)
@@ -422,22 +477,22 @@ end
 
 function BallHammerThreatHud:_refresh_status(visible_status)
     local header = self._widgets_by_name.status_header
-    header.content.visible = visible_status
+    set_content(header, "visible", visible_status)
     if not visible_status then
-        for i = 1, 5 do self._widgets_by_name["status_" .. i].content.visible = false end
+        for i = 1, 5 do set_content(self._widgets_by_name["status_" .. i], "visible", false) end
         return
     end
     local rows = mod.get_hud_status_rows()
     for i = 1, 5 do
         local widget = self._widgets_by_name["status_" .. i]
         local row = rows[i]
-        widget.content.visible = visible_status
-        widget.content.label = row.label
-        widget.content.key = row.key
-        widget.content.state = row.state
+        set_content(widget, "visible", visible_status)
+        set_content(widget, "label", row.label)
+        set_content(widget, "key", row.key)
+        set_content(widget, "state", row.state)
         local color = TONE_COLORS[row.tone] or TONE_COLORS.idle
-        set_color(widget.style.accent.color, color, self._opacity_alpha or 1)
-        set_color(widget.style.state.text_color, color, self._opacity_alpha or 1)
+        set_color(widget, widget.style.accent.color, color, self._opacity_alpha or 1)
+        set_color(widget, widget.style.state.text_color, color, self._opacity_alpha or 1)
     end
 end
 
@@ -449,12 +504,14 @@ function BallHammerThreatHud:_refresh_threats(range)
     local selected = self._selected_threats
     for i = #candidates, 1, -1 do candidates[i] = nil end
     for i = #selected, 1, -1 do selected[i] = nil end
-    if not camera_position then return end
+    self._threat_count = 0
+    if not camera_position or type(range) ~= "number" then return end
 
     local active_source = active_threat and active_threat.source
     local has_active_source = false
     for unit, data in pairs(threats or {}) do
-        if (data.flag == "SPECIAL" or data.flag == "BOSS") and HEALTH_ALIVE and HEALTH_ALIVE[unit] then
+        if type(data) == "table" and (data.flag == "SPECIAL" or data.flag == "BOSS")
+            and HEALTH_ALIVE and HEALTH_ALIVE[unit] then
             local position = unit_position(unit)
             local distance = position and Vector3.length(position - camera_position)
             if distance and distance <= range then
@@ -499,26 +556,39 @@ function BallHammerThreatHud:_refresh_threats(range)
         if a.active ~= b.active then return a.active end
         return a.distance < b.distance
     end)
+    self._threat_count = #candidates
     for i = 1, math.min(#candidates, MAX_THREATS) do selected[i] = candidates[i] end
 end
 
-function BallHammerThreatHud:_update_compass(visible_compass)
+function BallHammerThreatHud:_clear_compass()
     local background = self._widgets_by_name.compass
-    background.content.visible = visible_compass
-    local visibility_changed = self._compass_visible ~= visible_compass
-    self._compass_visible = visible_compass
+    set_content(background, "summary", "")
+    for i = 1, MAX_THREATS do
+        local widget = self._widgets_by_name["compass_threat_" .. i]
+        set_content(widget, "visible", false)
+        set_content(widget, "text", "")
+        set_content(widget, "distance", "")
+    end
+end
+
+function BallHammerThreatHud:_update_compass(visible_compass, dt)
+    local background = self._widgets_by_name.compass
+    set_content(background, "visible", visible_compass)
     if not visible_compass then
-        if visibility_changed then
-            for i = 1, MAX_THREATS do
-                self._widgets_by_name["compass_threat_" .. i].content.visible = false
-            end
-        end
+        self:_clear_compass()
         return
     end
 
     local camera = self._parent and self._parent.player_camera and self._parent:player_camera()
-    if not camera then return end
+    if not camera then
+        self:_clear_compass()
+        return
+    end
     local camera_position = ScriptCamera.position(camera)
+    if not camera_position then
+        self:_clear_compass()
+        return
+    end
     local rotation = Camera.local_rotation(camera)
     local forward = Quaternion.forward(rotation)
     forward.z = 0
@@ -536,6 +606,26 @@ function BallHammerThreatHud:_update_compass(visible_compass)
             delta.z = 0
             delta = Vector3.normalize(delta)
             local angle = math.atan2(Vector3.dot(right, delta), Vector3.dot(forward, delta))
+            local raw_x = angle / math.pi * COMPASS_HALF
+            local key = candidate.unit or candidate.position_box
+            local motion = self._compass_motion[key]
+            if not motion then
+                motion = { x = raw_x }
+                self._compass_motion[key] = motion
+            end
+            local rear = math.abs(raw_x) >= COMPASS_HALF * COMPASS_REAR_THRESHOLD
+            if rear then
+                motion.rear_side = motion.rear_side or (raw_x < 0 and -1 or 1)
+            else
+                motion.rear_side = raw_x < 0 and -1 or 1
+            end
+            local target_x = rear and motion.rear_side * COMPASS_HALF or raw_x
+            if motion_enabled() then
+                local alpha = 1 - math.exp(-math.max(0, dt or 0) / COMPASS_MOTION_DURATION)
+                motion.x = motion.x + (target_x - motion.x) * alpha
+            else
+                motion.x = target_x
+            end
             count = count + 1
             local item = display[count]
             if not item then
@@ -543,14 +633,16 @@ function BallHammerThreatHud:_update_compass(visible_compass)
                 display[count] = item
             end
             item.candidate = candidate
-            item.x = angle / math.pi * COMPASS_HALF
+            item.x = motion.x
             item.focused = candidate == self._selected_threats[1]
             item.height = height
         end
     end
     for i = count + 1, #display do display[i] = nil end
     table.sort(display, function(a, b) return a.x < b.x end)
-    background.content.summary = string.format("%d THREAT%s", count, count == 1 and "" or "S")
+    local threat_count = self._threat_count or count
+    set_content(background, "summary", string.format("%d THREAT%s", threat_count,
+        threat_count == 1 and "" or "S"))
 
     for i = 1, count do
         local item = display[i]
@@ -558,28 +650,32 @@ function BallHammerThreatHud:_update_compass(visible_compass)
         local widget = self._widgets_by_name["compass_threat_" .. i]
         local arrow = item.height > 2 and "^" or item.height < -2 and "v" or ""
         if widget.content.base_label ~= candidate.label or widget.content.arrow ~= arrow then
-            widget.content.base_label = candidate.label
-            widget.content.arrow = arrow
+            set_content(widget, "base_label", candidate.label)
+            set_content(widget, "arrow", arrow)
             local name, distance = candidate.label:match("^(.*) (%d+m)$")
-            widget.content.name = (name or candidate.label) .. arrow
-            widget.content.range = distance or ""
+            set_content(widget, "name", (name or candidate.label) .. arrow)
+            set_content(widget, "range", distance or "")
         end
-        widget.content.text = item.focused and widget.content.name or ""
-        widget.content.distance = item.focused and widget.content.range or ""
-        widget.content.visible = true
-        widget.offset[1] = item.x
+        set_content(widget, "text", item.focused and widget.content.name or "")
+        set_content(widget, "distance", item.focused and widget.content.range or "")
+        set_content(widget, "visible", true)
+        -- A sub-pixel shift is not worth redrawing the cached text for.
+        if math.abs(widget.offset[1] - item.x) > 0.25 then
+            widget.offset[1] = item.x
+            widget.dirty = true
+        end
         local source = candidate.active and TONE_COLORS.active or TONE_COLORS.danger
         local center_fade = math.abs(item.x) < COMPASS_HALF * 0.25 and 0.72 or 1
         local edge_fade = 1 - math.max(0, math.abs(item.x) / COMPASS_HALF - 0.8) * 2.5
         local alpha = math.max(0.35, center_fade * edge_fade)
             * (self._opacity_alpha or 1)
-        set_color(widget.style.pip.text_color, source, alpha)
-        set_color(widget.style.text.text_color,
-            { 255, 255, 225, 225 }, alpha)
-        set_color(widget.style.distance.text_color, { 220, 170, 180, 190 }, alpha)
+        set_color(widget, widget.style.pip.text_color, source, alpha)
+        set_color(widget, widget.style.text.text_color,
+            THREAT_TEXT_COLOR, alpha)
+        set_color(widget, widget.style.distance.text_color, THREAT_DISTANCE_COLOR, alpha)
     end
     for i = count + 1, MAX_THREATS do
-        self._widgets_by_name["compass_threat_" .. i].content.visible = false
+        set_content(self._widgets_by_name["compass_threat_" .. i], "visible", false)
     end
 end
 
@@ -606,10 +702,10 @@ local function player_state(player, unit, unit_data, visual_loadout)
 end
 
 function BallHammerThreatHud:_refresh_players(visible_players)
-    self._widgets_by_name.player_header.content.visible = visible_players
+    set_content(self._widgets_by_name.player_header, "visible", visible_players)
     if not visible_players then
         for i = 1, MAX_PLAYERS do
-            self._widgets_by_name["player_" .. i].content.visible = false
+            set_content(self._widgets_by_name["player_" .. i], "visible", false)
         end
         return
     end
@@ -669,20 +765,20 @@ function BallHammerThreatHud:_refresh_players(visible_players)
         local position = unit_position(unit)
         if camera_position and position then distance = Vector3.length(position - camera_position) end
         local widget = self._widgets_by_name["player_" .. i]
-        widget.content.visible = true
-        widget.content.name = item.name
-        widget.content.class = class_name
-        widget.content.stats = string.format("HP %d  T %d  AMMO %d%%  G %d",
-            health_value, toughness_value, ammo_value, grenades)
-        widget.content.state = item.local_player
+        set_content(widget, "visible", true)
+        set_content(widget, "name", item.name)
+        set_content(widget, "class", class_name)
+        set_content(widget, "stats", string.format("HP %d  T %d  AMMO %d%%  G %d",
+            health_value, toughness_value, ammo_value, grenades))
+        set_content(widget, "state", item.local_player
             and (state == "READY" and "YOU" or state)
-            or string.format("%s  %dm", state, math.floor(distance + 0.5))
+            or string.format("%s  %dm", state, math.floor(distance + 0.5)))
         local color = TONE_COLORS[tone] or TONE_COLORS.ready
-        set_color(widget.style.accent.color, color, self._opacity_alpha or 1)
-        set_color(widget.style.state.text_color, color, self._opacity_alpha or 1)
+        set_color(widget, widget.style.accent.color, color, self._opacity_alpha or 1)
+        set_color(widget, widget.style.state.text_color, color, self._opacity_alpha or 1)
     end
     for i = shown + 1, MAX_PLAYERS do
-        self._widgets_by_name["player_" .. i].content.visible = false
+        set_content(self._widgets_by_name["player_" .. i], "visible", false)
     end
 end
 
@@ -694,10 +790,10 @@ function BallHammerThreatHud:update(dt, t, ui_renderer, render_settings, input_s
         enabled and show_compass, enabled and show_players
     self:_apply_opacity(opacity)
 
-    local threat_content = self._widgets_by_name.threat.content
+    local threat = self._widgets_by_name.threat
     local threat_text = enabled and mod.get_threat_indicator() or nil
-    threat_content.text = threat_text or ""
-    threat_content.visible = threat_text ~= nil
+    set_content(threat, "text", threat_text or "")
+    set_content(threat, "visible", threat_text ~= nil)
 
     if not enabled then
         self:_refresh_status(false)
@@ -717,7 +813,7 @@ function BallHammerThreatHud:update(dt, t, ui_renderer, render_settings, input_s
         self._next_threat_scan_t = t + THREAT_SCAN_INTERVAL
         self:_refresh_threats(compass_range)
     end
-    self:_update_compass(show_compass)
+    self:_update_compass(show_compass, dt)
 
     if t < self._next_player_t - 1 then self._next_player_t = 0 end
     if t >= self._next_player_t then

@@ -1,3 +1,4 @@
+local mocks = dofile("tests/ui_mocks.lua")
 local live_data
 local mod = {
     get_unit_data = function() return live_data end,
@@ -6,7 +7,9 @@ local mod = {
     marker_refs = {},
     active_markers = {},
     enabled = true,
-    io_dofile = function() return dofile("scripts/mods/BallHammer/BallHammerBounds.lua") end,
+    io_dofile = function(_, path)
+        return dofile("scripts/mods/BallHammer/" .. path:match("([^/]+)$") .. ".lua")
+    end,
 }
 math.clamp = math.clamp or function(value, minimum, maximum)
     return math.max(minimum, math.min(maximum, value))
@@ -29,10 +32,11 @@ local template = dofile("scripts/mods/BallHammer/BallHammerMarker.lua")
 assert(template.check_line_of_sight, "priority ESP should request Darktide's native visibility raycast")
 assert(template.unit_node == "j_head", "priority visibility should raycast to the head instead of the floor")
 local definition = template.create_widget_defintion(template, "pivot")
-local styles = {}
-for _, pass in ipairs(definition) do styles[pass.style_id] = pass.style end
+local styles = mocks.styles(definition)
 assert(styles.top and styles.bottom and styles.left and styles.right, "Black Balls 3 style needs a four-line box")
 assert(styles.health_bg and styles.health_fill, "priority ESP should include a health bar")
+assert(styles.name.drop_shadow and styles.flag.drop_shadow,
+    "ESP text should keep its shadow without drawing a second text pass")
 
 local unit = {}
 local marker = {
@@ -46,6 +50,7 @@ local widget = {
     style = styles,
     offset = { 100, 200 },
 }
+marker.widget = widget
 
 template.on_enter(widget, marker, template)
 
@@ -54,6 +59,13 @@ assert(widget.content.name == "Ritualist" and widget.content.flag == "SPECIAL",
 assert(widget.style.top.color[3] == 80 and widget.style.name.text_color[3] == 80,
     "priority markers should use their breed category color")
 assert(mod.marker_refs[unit] == marker, "marker should register its unit reference")
+local replacement = { unit = unit, data = marker.data, draw = true, base_height = 1.8, widget = widget }
+mod.active_markers[unit] = true
+template.on_enter(widget, replacement, template)
+template.on_exit(nil, marker)
+assert(mod.marker_refs[unit] == replacement and mod.active_markers[unit],
+    "an old priority marker exit must not clear a newer replacement")
+marker = replacement
 live_data = { name = "Ritualist", flag = "SPECIAL", color = { 255, 255, 80, 80 } }
 
 local vector = {}
@@ -61,7 +73,11 @@ vector.__index = vector
 vector.__add = function(a, b)
     return setmetatable({ x = a.x + b.x, y = a.y + b.y, z = a.z + b.z }, vector)
 end
-Vector3 = function(x, y, z) return setmetatable({ x = x, y = y, z = z }, vector) end
+Vector3 = setmetatable({
+    to_elements = function(value) return value.x, value.y, value.z end,
+}, {
+    __call = function(_, x, y, z) return setmetatable({ x = x, y = y, z = z }, vector) end,
+})
 HEALTH_ALIVE = { [unit] = true }
 local nodes = {
     j_head = Vector3(3, 0, 1),
@@ -116,9 +132,26 @@ assert(widget.style.name.offset[1] == widget.style.top.offset[1] and
 assert(math.abs(flag_left - widget.style.right.offset[1] - 4) < 0.001 and
     math.abs(widget.style.flag.offset[2] - widget.style.top.offset[2] - 10) < 0.001,
     "flag should stay beside the box's upper-right edge")
-assert(widget.style.name_shadow.offset[1] == widget.style.name.offset[1] + 1 and
-    widget.style.name_shadow.offset[2] == widget.style.name.offset[2] + 1,
-    "text shadow should remain one pixel behind the label")
+do
+    local rects, texts = mocks.draw(widget)
+    assert(#rects == 6 and #texts == 2, "a priority box should draw six rects and two texts")
+    assert(texts[1].text == "Ritualist 90m" and texts[1].shadow and texts[2].text == "SPECIAL",
+        "the drawn texts should be the shadowed name and flag")
+    local top, left = rects[1], rects[3]
+    assert(math.abs(top.x - (100 + widget.style.left.offset[1])) < 0.001
+        and top.width == 46 and top.height == 1
+        and math.abs(left.y - (200 + widget.style.top.offset[2])) < 0.001,
+        "the drawn box should start at the marker's screen position plus its styled offset")
+    for i = 1, #rects do
+        assert(rects[i].layer < texts[1].layer and rects[i].layer < 10,
+            "every marker should share fixed layers instead of its distance-sorted one")
+    end
+    widget.content.flag = ""
+    widget.style.health_fill.size[1] = 0
+    rects, texts = mocks.draw(widget)
+    assert(#rects == 5 and #texts == 1, "empty text and zero-sized bars should not be drawn")
+    template.update_function(parent, { scale = 1, inverse_scale = 1 }, widget, marker)
+end
 marker.raycast_initialized = true
 marker.raycast_result = false
 template.update_function(parent, { scale = 1, inverse_scale = 1 }, widget, marker)
@@ -134,9 +167,22 @@ assert(math.abs(flag_left - widget.style.right.offset[1] - 4) < 0.001 and
     widget.style.name.offset[1] == widget.style.top.offset[1],
     "walking around an enemy should not move labels away from their box anchors")
 assert(widget.style.top.color[1] == 64 and widget.style.name.text_color[1] == 64
-    and widget.style.flag.text_color[1] == 64 and widget.style.name_shadow.text_color[1] < 64,
+    and widget.style.flag.text_color[1] == 64,
     "all marker elements should fade with distance")
 assert(widget.style.top.color[2] == 255 and widget.style.top.color[3] == 80 and
     widget.style.top.color[4] == 80,
     "occluded priority ESP should restore its category color")
+
+live_data = nil
+local invalid_marker = { unit = unit, widget = widget, data = nil, draw = true, base_height = 1.8 }
+template.on_enter(widget, invalid_marker)
+template.update_function(parent, { scale = 1, inverse_scale = 1 }, widget, invalid_marker)
+assert(invalid_marker.remove and not widget.visible,
+    "priority markers should remove themselves instead of rendering stale data")
+
+HEALTH_ALIVE = nil
+invalid_marker.remove = false
+template.update_function(parent, { scale = 1, inverse_scale = 1 }, widget, invalid_marker)
+assert(invalid_marker.remove,
+    "priority markers should fail closed when the lifecycle table is unavailable")
 print("BallHammer marker smoke: ok")
