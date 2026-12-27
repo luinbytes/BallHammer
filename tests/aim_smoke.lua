@@ -970,7 +970,7 @@ units[regular_unit] = {
 HEALTH_ALIVE[regular_unit] = true
 hooks["HealthExtension.init"](nil, nil, regular_unit)
 assert(marker_events[2].unit == regular_unit, "ordinary minions should be registered for ESP")
-assert(marker_events[2].data.clusterable, "ordinary minions should join nearby horde clusters")
+assert(marker_events[2].marker_name == "ballhammer_horde_marker", "ordinary minions should join nearby horde clusters")
 assert(marker_events[2].data.name == "Melee", "ordinary enemy labels should omit faction prefixes")
 
 local infected_unit = {}
@@ -1160,9 +1160,9 @@ assert(orientation.yaw == 0 and orientation.pitch == 0,
     "aim should not bypass an occluded configured bone using a different body point")
 units[fallback_bone_target].nodes.j_head = nil
 held_action = nil
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 0, 3.65)
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 0.2, 3.65)
 held_action = "action_two_hold"
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 0, 3.66)
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 0.2, 3.66)
 local fallback_yaw = math.atan2(10, 2) - math.pi * 0.5
 local fallback_alpha = 1 - math.exp(-(2 + 100 * 0.22) * 0.1)
 assert(math.abs(orientation.yaw - fallback_yaw * fallback_alpha) < 0.0001,
@@ -1174,7 +1174,7 @@ hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, pla
 local direct_pick, angular_pick = {}, {}
 units[direct_pick] = {
     breed = "renegade_sniper",
-    position = Vector3(6, 20, 0),
+    position = Vector3(10, 20, 0),
     nodes = { j_head = Vector3(10, 20, 1.8) },
 }
 units[angular_pick] = {
@@ -3239,6 +3239,138 @@ function target_and_novitiate_checks()
     held_action = nil
 end
 target_and_novitiate_checks()
+
+-- A function keeps these locals out of the main chunk's limit of 200.
+function scan_cost_and_marker_range_checks()
+    local tick_t, frame = 100, 1000
+    local function tick(dt)
+        tick_t, frame = tick_t + (dt or 0.5), frame + 5
+        raycast_calls = 0
+        hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+            first_person_extension, player_unit, 0.1, tick_t, frame
+        )
+        return raycast_calls
+    end
+    local function set(key, value)
+        settings[key] = value
+        mod.on_setting_changed(key)
+    end
+    set("enable_aim_director", false)
+    set("aim_fov", 60)
+    director_actor, static_occluded, held_action = nil, false, nil
+    for unit in pairs(units) do HEALTH_ALIVE[unit] = false end
+    local crowd = {}
+    for i = 1, 30 do
+        local unit = {}
+        local position = Vector3(4 + i * 0.3, 12, 1)
+        units[unit] = {
+            breed_data = {
+                name = "chaos_poxwalker", faction_name = "chaos", base_height = 1.8,
+                tags = { minion = true, horde = true },
+            },
+            position = position,
+            nodes = { j_head = position },
+        }
+        HEALTH_ALIVE[unit] = true
+        hooks["HealthExtension.init"](nil, nil, unit)
+        crowd[i] = unit
+    end
+    camera_rotation = Vector3.normalize(Vector3(4.3, 12, 1))
+    tick()
+    held_action = "action_two_hold"
+    local rays = tick()
+    local target = mod.get_aim_preview()
+    assert(target == crowd[1], "the scan should still pick the enemy nearest the crosshair")
+    assert(rays > 0 and rays <= 20,
+        "the scan should stop once no other enemy can beat its pick, not test all 30: " .. rays)
+
+    -- Everyone behind cover, aim held.
+    static_occluded = true
+    held_action = nil
+    tick()
+    held_action = "action_two_hold"
+    tick()
+    local first = tick()
+    local second = tick(0.02)
+    assert(first >= 30 and second == 0,
+        "enemies just found behind cover should not be checked again on the next tick: "
+            .. first .. "/" .. second)
+    static_occluded = false
+    assert(tick(0.12) > 0 and mod.get_aim_preview() ~= nil,
+        "enemies should be aimed at again within about a tenth of a second of leaving cover")
+    held_action = nil
+    for i = 1, #crowd do HEALTH_ALIVE[crowd[i]] = false end
+
+    -- An enemy with one covered zone and one visible one is not hidden.
+    do
+        local exposed = crowd[1]
+        HEALTH_ALIVE[exposed] = true
+        local covered, clear = Vector3(4.3, 12, 1), Vector3(4.3, 12, 0.5)
+        units[exposed].breed_data.hit_zones = { { name = "head" }, { name = "torso" } }
+        director_positions[exposed] = { head = covered, torso = clear }
+        set("enable_aim_director", true)
+        director_profile = { name = "ballhammer_partial_cover_profile", targets = { {} } }
+        weapon_action_component.template.actions = { action_shoot_hip = {} }
+        local cast = PhysicsWorld.raycast
+        PhysicsWorld.raycast = function(world, origin, direction, distance, cast_type, ...)
+            local _, _, z = Vector3.to_elements(direction)
+            local _, _, camera_z = Vector3.to_elements(origin)
+            if cast_type == "any" and camera_z + z * distance > 0.75 then return true end
+            return cast(world, origin, direction, distance, cast_type, ...)
+        end
+        mod._occluded_until[exposed] = nil
+        prefer_director_head = true
+        tick()
+        for _ = 1, 12 do
+            tick(0.03)
+            assert(mod.get_aim_preview() == exposed,
+                "a partly covered enemy should stay the preview target without blinking")
+        end
+        assert(not mod._occluded_until[exposed], "a partly covered enemy must not count as hidden")
+        PhysicsWorld.raycast = cast
+        prefer_director_head = false
+        weapon_action_component.template.actions = nil
+        set("enable_aim_director", false)
+        HEALTH_ALIVE[exposed] = false
+    end
+
+    -- Marker ranges follow the settings, on templates and on markers already in the world.
+    local copy = { max_distance = 1 }
+    local live = { template = copy }
+    mod.pickup_marker_refs[crowd[1]] = live
+    set("pickup_distance", 50)
+    assert(copy.max_distance == 50, "live markers should take a changed pickup distance")
+    mod.pickup_marker_refs[crowd[1]] = nil
+
+    -- Pickups far outside the range hold no marker at all.
+    local pickup = {}
+    units[pickup] = { pickup_type = "large_metal", position = Vector3(0, 10, 0) }
+    ALIVE[pickup] = true
+    hooks["InteracteeExtension.init"](nil, nil, pickup)
+    local function requests()
+        local before = #marker_events
+        for i = 1, 60 do hooks["HudElementWorldMarkers.update"]({}, 0.016, 200 + i * 0.016) end
+        local count = 0
+        for i = before + 1, #marker_events do
+            if marker_events[i].unit == pickup then count = count + 1 end
+        end
+        return count
+    end
+    mod.pickup_marker_refs[pickup] = { remove = false }
+    local marker = mod.pickup_marker_refs[pickup]
+    requests()
+    assert(not marker.remove, "a pickup in range should keep its marker")
+    units[pickup].position = Vector3(0, 70, 0)
+    requests()
+    assert(not marker.remove, "a pickup just past the range should keep its marker")
+    units[pickup].position = Vector3(0, 200, 0)
+    requests()
+    assert(marker.remove, "a pickup far past the range should lose its marker")
+    assert(requests() == 0, "a distant pickup should not request a new marker")
+    units[pickup].position = Vector3(0, 40, 0)
+    assert(requests() == 1, "a pickup should get its marker back once it is near again")
+end
+scan_cost_and_marker_range_checks()
 
 local unload_marker = { remove = false }
 local unload_aim_marker = { remove = false }

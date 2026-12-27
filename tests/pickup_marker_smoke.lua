@@ -1,3 +1,4 @@
+local mocks = dofile("tests/ui_mocks.lua")
 table.clone = table.clone or function(value)
     local copy = {}
     for key, item in pairs(value) do copy[key] = item end
@@ -43,8 +44,7 @@ local template = dofile("scripts/mods/BallHammer/BallHammerPickupMarker.lua")
 assert(template.unit_node == 1 and not template.check_line_of_sight,
     "pickup labels should anchor to the pickup and remain useful through clutter")
 local definition = template.create_widget_defintion(template, "pivot")
-local styles = {}
-for _, pass in ipairs(definition) do styles[pass.style_id] = pass.style end
+local styles = mocks.styles(definition)
 assert(styles.background and styles.accent and styles.name and styles.distance,
     "pickup markers should render a compact card with accent and distance hierarchy")
 local background_left = styles.background.offset[1] - styles.background.size[1] * 0.5
@@ -82,8 +82,7 @@ world_positions[nearby_unit] = { 0.2, 0, 0 }
 world_positions[third_unit] = { 0.4, 0, 0 }
 local function pickup_widget(distance, x, y)
     local passes = template.create_widget_defintion(template, "pivot")
-    local widget_styles = {}
-    for _, pass in ipairs(passes) do widget_styles[pass.style_id] = pass.style end
+    local widget_styles = mocks.styles(passes)
     return { content = { distance = distance }, style = widget_styles, offset = { x, y } }
 end
 local nearby_data = { name = "Ammo", color = { 255, 255, 210, 70 } }
@@ -286,7 +285,7 @@ assert(threshold_widget.style.background.size[1] <= 184
 RESOLUTION_LOOKUP = { width = 1000, height = 600 }
 local buffered_unit = {}
 ALIVE[buffered_unit] = true
-world_positions[buffered_unit] = { 0, 0, 0, screen_x = -100, screen_y = 100 }
+world_positions[buffered_unit] = { 0, 0, 0 }
 local buffered_widget = pickup_widget(10, -100, 100)
 local buffered_marker = {
     unit = buffered_unit,
@@ -302,30 +301,27 @@ mod.pickup_marker_refs[deleted_unit] = {
     draw = true,
     widget = pickup_widget(10, 0, 0),
 }
-local projection_reads = 0
-local buffered_parent = {
-    _get_camera = function() return {} end,
-    _get_screen_offset = function() return 0, 0 end,
-    _convert_world_to_screen_position = function(_, _, position)
-        projection_reads = projection_reads + 1
-        return position.screen_x, position.screen_y
-    end,
-}
+local buffered_renderer = { scale = 1, inverse_scale = 1 }
 template.on_enter(buffered_widget, buffered_marker)
-template.update_function(buffered_parent, { scale = 1, inverse_scale = 1 },
+template.update_function(nil, buffered_renderer,
     buffered_widget, buffered_marker, nil, nil, 14)
 assert(buffered_widget.visible,
     "pickups should remain drawn while their anchor is inside the shared offscreen buffer")
-local frame_projection_reads = projection_reads
-template.update_function(buffered_parent, { scale = 1, inverse_scale = 1 },
-    widget, marker, nil, nil, 14)
-assert(frame_projection_reads > 0 and projection_reads == frame_projection_reads,
-    "pickup layout should project the marker set only once per frame")
-world_positions[buffered_unit].screen_x = -180
-template.update_function(buffered_parent, { scale = 1, inverse_scale = 1 },
+-- The game writes a fresh projection to each offset once per frame, so a second update in the
+-- same frame must not move anything again.
+local settled_x, settled_y = buffered_widget.offset[1], buffered_widget.offset[2]
+template.update_function(nil, buffered_renderer, widget, marker, nil, nil, 14)
+assert(buffered_widget.offset[1] == settled_x and buffered_widget.offset[2] == settled_y,
+    "pickup layout should run only once per frame")
+buffered_widget.offset[1] = -180
+template.update_function(nil, buffered_renderer,
     buffered_widget, buffered_marker, nil, nil, 14.1)
 assert(not buffered_widget.visible,
     "pickups should stop drawing after their anchor leaves the shared offscreen buffer")
+buffered_widget.offset[1], buffered_marker.angle = 100, math.pi
+template.update_function(nil, buffered_renderer,
+    buffered_widget, buffered_marker, nil, nil, 14.2)
+assert(not buffered_widget.visible, "pickups behind the camera should stay hidden")
 for i = 1, #markers do
     for j = i + 1, #markers do
         local left, right = markers[i].widget, markers[j].widget

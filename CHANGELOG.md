@@ -14,6 +14,8 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 - Rapid Fire leaves flame and melta weapons alone, because it only wasted ammo or cut the beam short.
 - Auto Fire works with toggled aim down sights, and melee aim uses the weapon's full reach while you wind up.
 - The squad list shows the new Sister Novitiate class as "Novitiate".
+- Drawing is much cheaper, which should help fps in big hordes. Boxes still follow enemies every frame, and their shape now updates 8 to 30 times a second depending on distance. Pickups far outside your pickup distance no longer get a marker.
+- Text shadows on enemy and pickup names are slightly lighter, because each name is now drawn once instead of twice.
 - Includes the July and August work that never reached `main`: the startup crash fix, steadier target locking, HUD animation with a setting to turn it off, and companion orders being off by default.
 - The style named after Perkaholic now uses its new name, Black Balls 3.
 
@@ -28,6 +30,12 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 - Range caps come from the hit-scan, beam or shotshell template, or the live flame template. Projectile weapons keep the configured distance.
 - Auto-Mark follows the game's double-tag flow and `dauntless_double_tag_settings`, and never replaces a live mark.
 - Diagnostic logging now records each new aim lock with its breed, distance, position and the gap between hitbox and skeleton.
+- Each ESP marker draws through one `logic` pass (`BallHammerDraw.collapse`) on fixed layers instead of one widget pass per line and text. The aim circle is one triangle pass with pre-blended colours.
+- `Bounds.track` caches bone extents relative to the marker's own projected anchor and scales them by distance and FOV. Horde groups are rebuilt every 0.1 s.
+- The tactical HUD uses retained drawing. Every visible change must go through `set_content` or `set_color`, which mark the widget dirty.
+- Marker templates take their `max_distance` from the settings. Pickup markers are removed 25 m past the pickup distance and return within 15 m of it.
+- Target scans sort enemies by their best possible score and stop once none can win. Fully hidden enemies are skipped for 0.1 s.
+- In a simulated scene (90 horde enemies, 10 specials, 120 pickups) run on the game's own UI scripts with stubbed engine calls, engine calls fell from 5,777 to 1,969 per frame. This is not an in-game fps measurement.
 - Merged `dev`, including the deferred `hook_require` hooks for `action_handler` and `action_shoot`.
 - `hook_require` callbacks hook each file table once. DMF repeats the callback on every later `require`, which filled the chat with "Attempting to rehook active hook" warnings.
 - Removing a horde or pickup marker now also releases its animation state.

@@ -12,6 +12,7 @@ mod:register_hud_element({
     class_name = "BallHammerThreatHud",
     filename = "BallHammer/scripts/mods/BallHammer/BallHammerThreatHud",
     use_hud_scale = true,
+    use_retained_mode = true,
     visibility_groups = { "alive" },
 })
 
@@ -355,6 +356,19 @@ local function refresh_marker_aim_node()
     end
 end
 
+-- The game skips most per-frame work for markers beyond their own maximum distance.
+mod._refresh_marker_ranges = function()
+    local function apply(template, refs, distance)
+        template.max_distance = distance
+        for _, marker in pairs(refs) do
+            if marker.template then marker.template.max_distance = distance end
+        end
+    end
+    apply(MarkerTemplate, marker_refs, max_distance)
+    apply(HordeMarkerTemplate, horde_marker_refs, horde_distance)
+    apply(PickupMarkerTemplate, pickup_marker_refs, pickup_distance)
+end
+
 local function refresh_settings()
     enable_outlines   = mod:get("enable_outlines")
     enable_nameplates = mod:get("enable_nameplates")
@@ -425,6 +439,7 @@ local function refresh_settings()
     trigger_key_display = key_label(trigger_activation, "trigger_key")
     rage_key_display = key_label("custom", "rage_key")
     refresh_marker_aim_node()
+    mod._refresh_marker_ranges()
 end
 
 local function raw_left_mouse_held()
@@ -623,21 +638,23 @@ local function pickup_style(pickup_name)
     return { name = name, category = category, filter_id = filter_id, color = color }
 end
 
-local function pickup_is_socketed(unit)
+mod._socketed_pickups = function()
+    local socketed = {}
     local extension_manager = Managers.state and Managers.state.extension
     local socket_system = extension_manager and extension_manager:system("luggable_socket_system")
     local socket_units = socket_system and socket_system:socket_units()
     for i = 1, socket_units and #socket_units or 0 do
         local socket = ScriptUnit.has_extension(socket_units[i], "luggable_socket_system")
-        if socket and socket:socketed_unit() == unit then return true end
+        local unit = socket and socket:socketed_unit()
+        if unit then socketed[unit] = true end
     end
-    return false
+    return socketed
 end
 
-local function add_pickup_esp(unit)
+local function add_pickup_esp(unit, socketed)
     if pickup_unit_data[unit] then return end
     local pickup_name = Unit.get_data(unit, "pickup_type")
-    if not pickup_name or pickup_is_socketed(unit) then return end
+    if not pickup_name or (socketed or mod._socketed_pickups())[unit] then return end
     pickup_unit_data[unit] = pickup_style(pickup_name)
     if mod.enabled and mod.esp_enabled and enable_pickup_esp then add_pickup_marker(unit) end
 end
@@ -668,10 +685,9 @@ local function add_esp_for_unit(unit)
             name = breed_label(breed.name),
             color = { 255, 255, 158, 181 },
             base_height = breed.base_height or 1.8,
-            clusterable = true,
             force_horde_merge = breed.name == "chaos_newly_infected" or breed.name == "chaos_armored_infected",
         }
-        aim_target_map[unit] = true
+        aim_target_map[unit] = breed.base_height or 1.8
         if mod.enabled and mod.esp_enabled and enable_horde_esp then add_horde_marker(unit) end
         return
     end
@@ -679,6 +695,9 @@ local function add_esp_for_unit(unit)
     local priority_data = {
         name = data and data.name or breed_label(breed.name),
         breed_name = breed.name,
+        is_hound = breed.name == "chaos_hound" or breed.name == "chaos_armored_hound",
+        is_mutant = breed.name:gsub("_mutator$", "") == "cultist_mutant",
+        is_flamer = breed.name == "cultist_flamer" or breed.name == "renegade_flamer",
         color = { 255, 255, 80, 80 },
         outline_color = { 1, 0.31, 0.31 },
         slot = data and data.slot or (tags.special and "special_target" or "smart_tagged_enemy"),
@@ -694,7 +713,7 @@ local function add_esp_for_unit(unit)
     }
     if is_mutator then priority_data.name = priority_data.name .. " [M]" end
     unit_data_map[unit] = priority_data
-    aim_target_map[unit] = true
+    aim_target_map[unit] = breed.base_height or 1.8
 
     if mod.enabled and mod.esp_enabled and enable_outlines then
         local has = false
@@ -872,6 +891,7 @@ mod.on_setting_changed = function(setting_id)
 
     if setting_id == "horde_distance" then
         horde_distance = mod:get("horde_distance")
+        mod._refresh_marker_ranges()
         return
     end
 
@@ -889,6 +909,7 @@ mod.on_setting_changed = function(setting_id)
 
     if setting_id == "pickup_distance" then
         pickup_distance = mod:get("pickup_distance")
+        mod._refresh_marker_ranges()
         return
     end
 
@@ -943,6 +964,7 @@ mod.on_setting_changed = function(setting_id)
     if setting_id == "max_distance" then
         local old = max_distance
         max_distance = mod:get("max_distance")
+        mod._refresh_marker_ranges()
         if max_distance == old then return end
         for unit, _ in pairs(unit_data_map) do kill_marker(unit) end
         marker_retry_frames = 5
@@ -1031,9 +1053,10 @@ mod:hook_safe("HudElementWorldMarkers", "update", function(self, dt, t)
             add_esp_for_unit(unit)
         end
     end
+    local socketed = mod._socketed_pickups()
     local interactees = extension_manager and extension_manager:get_entities("InteracteeExtension")
     for unit in pairs(interactees or {}) do
-        if ALIVE[unit] and not pickup_unit_data[unit] then add_pickup_esp(unit) end
+        if ALIVE[unit] and not pickup_unit_data[unit] then add_pickup_esp(unit, socketed) end
     end
 
     -- A marker event can be dropped while the HUD is rebuilding. Retry any request
@@ -1048,25 +1071,25 @@ mod:hook_safe("HudElementWorldMarkers", "update", function(self, dt, t)
             if HEALTH_ALIVE[unit] and not horde_active_markers[unit] then add_horde_marker(unit) end
         end
     end
+    local player = Managers.player and Managers.player:local_player(1)
+    local player_unit = player and player.player_unit
+    local ppos = player_unit and ALIVE[player_unit] and Unit.world_position(player_unit, 1)
     for unit in pairs(pickup_unit_data) do
-        if not ALIVE[unit] then
+        if not ALIVE[unit] or socketed[unit] then
             kill_pickup_marker(unit)
             pickup_unit_data[unit] = nil
-        elseif pickup_is_socketed(unit) then
-            kill_pickup_marker(unit)
-            pickup_unit_data[unit] = nil
-        elseif mod.enabled and mod.esp_enabled and enable_pickup_esp
-            and not pickup_active_markers[unit] then
-            add_pickup_marker(unit)
+        elseif mod.enabled and mod.esp_enabled and enable_pickup_esp then
+            -- The game updates every marker each frame, so keep none for the far side of the map.
+            local distance = ppos and Vector3.length(Unit.world_position(unit, 1) - ppos) or 0
+            if distance > pickup_distance + 25 then
+                kill_pickup_marker(unit)
+            elseif distance <= pickup_distance + 15 and not pickup_active_markers[unit] then
+                add_pickup_marker(unit)
+            end
         end
     end
 
-    if not mod.enabled or not mod.esp_enabled then return end
-
-    local player = Managers.player and Managers.player:local_player(1)
-    if not player or not player.player_unit or not ALIVE[player.player_unit] then return end
-    local ppos = Unit.world_position(player.player_unit, 1)
-    if not ppos then return end
+    if not mod.enabled or not mod.esp_enabled or not ppos then return end
 
     for unit, data in pairs(unit_data_map) do
         if HEALTH_ALIVE and HEALTH_ALIVE[unit] then
@@ -1698,7 +1721,7 @@ local function director_candidates(target_unit)
             profile = profile,
             candidates = candidates,
             evaluated = evaluated,
-            expires_t = survival_t + 0.1,
+            expires_t = survival_t + 0.25,
         }
     end
     local positioned = {}
@@ -1731,6 +1754,7 @@ local function target_metrics(
             >= math.cos(math.rad(effective_aim_fov(fov, distance)))
     end
 
+    local blocked = false
     local function evaluate(position, defer_fov)
         if not position then return nil end
         local offset = position - origin
@@ -1754,6 +1778,11 @@ local function target_metrics(
         if has_line_of_sight(physics_world, target_unit, origin, direction, distance) then
             return position, score, true, distance
         end
+        blocked = true
+    end
+    -- Only an enemy with no visible point at all is worth skipping for a moment.
+    local function none_visible()
+        if blocked then mod._occluded_until[target_unit] = survival_t + 0.1 end
     end
 
     local candidates, director_handled = director_candidates(target_unit)
@@ -1766,7 +1795,10 @@ local function target_metrics(
             if locked_zone_only then return nil end
         end
     end
-    if director_handled then return nil, nil, "immune" end
+    if director_handled then
+        none_visible()
+        return nil, nil, "immune"
+    end
 
     local nodes = AIM_NODES[aim_location] or AIM_NODES.head
     local aim_position
@@ -1782,6 +1814,7 @@ local function target_metrics(
     if visible then
         return position, score, true, distance
     end
+    none_visible()
     return nil
 end
 
@@ -1801,6 +1834,60 @@ local function set_aim_preview(target, position, mode, distance)
     if marker and marker.world_position and position then
         marker.world_position:store(position)
     end
+end
+
+mod._occluded_until = setmetatable({}, { __mode = "k" })
+mod._scan_items = {}
+mod._scan_order = function(a, b) return a.bound > b.bound end
+
+-- Lists living enemies that could be picked, best possible score first. Checking hit zones and
+-- line of sight costs far more, so the scan stops once no remaining enemy can beat its best.
+mod._scan_candidates = function(origin, camera_forward, distance_limit, fov, mode)
+    local items = mod._scan_items
+    local count = 0
+    local origin_x, origin_y, origin_z = Vector3.to_elements(origin)
+    local forward_x, forward_y, forward_z = Vector3.to_elements(camera_forward)
+    local needs_fov = mode ~= "rage" and mode ~= "preview"
+    for unit, height in pairs(aim_target_map) do
+        local occluded_until = mod._occluded_until[unit]
+        if HEALTH_ALIVE and HEALTH_ALIVE[unit]
+            and not (occluded_until and survival_t < occluded_until
+                and survival_t >= occluded_until - 0.1) then
+            local x, y, z = Vector3.to_elements(Unit.world_position(unit, 1))
+            x, y, z = x - origin_x, y - origin_y, z + height * 0.5 - origin_z
+            local distance = math.sqrt(x * x + y * y + z * z)
+            -- Every aim point lies within this distance of the body's centre.
+            local reach = height * 0.75 + 1
+            local nearest = math.max(distance - reach, 0)
+            local dot = 1
+            if nearest > 0 then
+                local center = (x * forward_x + y * forward_y + z * forward_z) / distance
+                local angle = math.acos(math.clamp(center, -1, 1)) - math.asin(reach / distance)
+                dot = angle > 0 and math.cos(angle) or 1
+            end
+            local possible
+            if needs_fov then
+                possible = dot >= math.cos(math.rad(effective_aim_fov(fov, nearest)))
+            else
+                possible = dot > 0
+            end
+            if possible and nearest <= distance_limit then
+                local range = 1 - nearest / distance_limit
+                count = count + 1
+                local item = items[count]
+                if not item then
+                    item = {}
+                    items[count] = item
+                end
+                item.unit = unit
+                item.bound = mode == "rage" and danger_score(unit) * 0.5 + dot * 0.3 + range * 0.2
+                    or dot + range * 0.001
+            end
+        end
+    end
+    for i = #items, count + 1, -1 do items[i] = nil end
+    table.sort(items, mod._scan_order)
+    return items
 end
 
 local function select_aim_target(
@@ -1839,7 +1926,10 @@ local function select_aim_target(
             end
         end
         if not best_unit then
-            for target_unit in pairs(aim_target_map) do
+            local items = mod._scan_candidates(origin, camera_forward, distance_limit, fov, mode)
+            for i = 1, #items do
+                if best_score and best_score > items[i].bound then break end
+                local target_unit = items[i].unit
                 if target_unit ~= lost_target then
                     local position, score, visible, distance = target_metrics(
                         physics_world, target_unit, origin, camera_forward,
@@ -2177,7 +2267,7 @@ local function update_survival(player_unit, first_person, t)
     if active_threat and t > active_threat.impact_t + 0.05 then clear_active_threat() end
 
     for unit, data in pairs(unit_data_map) do
-        if (data.breed_name == "chaos_hound" or data.breed_name == "chaos_armored_hound")
+        if data.is_hound
             and HEALTH_ALIVE and HEALTH_ALIVE[unit] then
             local blackboard = BLACKBOARDS and BLACKBOARDS[unit]
             local pounce = blackboard and blackboard.pounce
@@ -2205,7 +2295,7 @@ local function update_survival(player_unit, first_person, t)
                 end
             end
         end
-        if data.breed_name and data.breed_name:gsub("_mutator$", "") == "cultist_mutant"
+        if data.is_mutant
             and HEALTH_ALIVE and HEALTH_ALIVE[unit] then
             local network_target = replicated_target(unit)
             local locomotion = ScriptUnit.has_extension(unit, "locomotion_system")
@@ -2224,7 +2314,7 @@ local function update_survival(player_unit, first_person, t)
                 end
             end
         end
-        if data.breed_name == "cultist_flamer" or data.breed_name == "renegade_flamer" then
+        if data.is_flamer then
             local network_target = HEALTH_ALIVE and HEALTH_ALIVE[unit]
                 and replicated_target(unit)
             local flamer_active = network_target == player_unit
@@ -2490,6 +2580,8 @@ mod._reset_transient_runtime = function()
     auto_whistle_used_target = nil
     auto_whistle_hold_until = nil
     mod._novitiate_mark_next_t = 0
+    mod._next_active_preview_t = 0
+    table.clear(mod._occluded_until)
     mod._logged_lock = nil
     next_smart_target_refresh_t = 0
     next_preview_scan_t = 0
@@ -2978,9 +3070,18 @@ mod:hook_safe("PlayerUnitFirstPersonExtension", "fixed_update", function(self, u
     if target_position or mode == "rage" then
         set_aim_preview(target, target_position, mode, target_distance)
     else
+        -- Nothing to aim at yet: follow the last preview and look for a new one 10 times a second.
+        local next_scan_t = mod._next_active_preview_t or 0
+        local scan_preview = t >= next_scan_t or t < next_scan_t - 1
+        if scan_preview then
+            mod._next_active_preview_t = t + 0.1
+        elseif aim_preview_target then
+            locked_target, locked_mode = aim_preview_target, "preview"
+            locked_position = Vector3Box(visibility_origin)
+        end
         local preview_position, _, preview_target, preview_distance = select_aim_target(
             physics_world, visibility_origin, camera_forward,
-            aim_distance, fov, nil, "preview", on_screen
+            aim_distance, fov, nil, "preview", on_screen, scan_preview
         )
         set_aim_preview(preview_target, preview_position, mode, preview_distance)
         clear_aim_lock()

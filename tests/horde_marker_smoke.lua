@@ -1,3 +1,4 @@
+local mocks = dofile("tests/ui_mocks.lua")
 math.clamp = math.clamp or function(value, minimum, maximum)
     return math.max(minimum, math.min(maximum, value))
 end
@@ -61,11 +62,16 @@ assert(not template.check_line_of_sight,
     "horde ESP should not spend one native visibility raycast per grunt")
 local function widget_at(x)
     local definition = template.create_widget_defintion(template, "pivot")
-    local styles = {}
-    for _, pass in ipairs(definition) do styles[pass.style_id] = pass.style end
+    local styles = mocks.styles(definition)
     assert(not styles.health_bg and not styles.health_fill,
         "grunt horde ESP should not draw per-enemy health bars")
     return { content = { distance = 20 }, style = styles, offset = { x, 300 } }
+end
+
+-- The game projects the marker's own bone into the widget offset every frame.
+local function move_on_screen(marker, screen_x)
+    for _, position in pairs(units[marker.unit].nodes) do position.screen_x = screen_x end
+    marker.widget.offset[1] = screen_x
 end
 
 local markers = {}
@@ -90,7 +96,6 @@ for i = 1, 4 do
         name = "Enemy",
         color = { 255, 255, 158, 181 },
         base_height = 1.8,
-        clusterable = true,
     }
     HEALTH_ALIVE[unit] = true
     local marker = { id = i, unit = unit, widget = widget_at(screen_x), draw = i ~= 4 }
@@ -140,7 +145,10 @@ template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[4].wi
 
 units[markers[4].unit].body.x = 20
 template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[1].widget, markers[1], nil, nil, 1.516)
-template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[4].widget, markers[4], nil, nil, 1.516)
+assert(markers[1].widget.content.label == "Horde x4",
+    "groups should be kept between rebuilds instead of recomputed every frame")
+template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[1].widget, markers[1], nil, nil, 1.61)
+template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[4].widget, markers[4], nil, nil, 1.61)
 assert(markers[1].widget.content.label == "Horde x3",
     "horde count should decrease after a member leaves the world-space group")
 assert(markers[4].widget.content.draw_box and markers[4].widget.content.draw_dot,
@@ -148,24 +156,36 @@ assert(markers[4].widget.content.draw_box and markers[4].widget.content.draw_dot
 local splitting_alpha = markers[4].widget.style.top.color[1]
 
 units[markers[4].unit].body.x = 3
-template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[1].widget, markers[1], nil, nil, 1.532)
-template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[4].widget, markers[4], nil, nil, 1.532)
+template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[1].widget, markers[1], nil, nil, 1.72)
+template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[4].widget, markers[4], nil, nil, 1.72)
 assert(markers[4].widget.style.top.color[1] < splitting_alpha,
     "a mid-animation rejoin should reverse the existing transition without racing it")
 assert(markers[1].widget.content.label == "Horde x4",
     "rejoining the world-space group should restore the horde count")
 
-for _, position in pairs(units[markers[4].unit].nodes) do position.screen_x = -100 end
+do
+    -- Marker 1 leads. Its enemy dies and the mod drops the marker between two rebuilds.
+    local leader = markers[1]
+    local renderer = { scale = 1, inverse_scale = 1 }
+    template.update_function(parent, renderer, leader.widget, leader, nil, nil, 1.73)
+    mod.horde_marker_refs[leader.unit] = nil
+    template.update_function(parent, renderer, markers[2].widget, markers[2], nil, nil, 1.74)
+    assert(markers[2].widget.content.draw_box and markers[2].widget.content.label == "Horde x3",
+        "another member should lead the group in the same frame its leader dies")
+    mod.horde_marker_refs[leader.unit] = leader
+    template.update_function(parent, renderer, leader.widget, leader, nil, nil, 1.75)
+end
+move_on_screen(markers[4], -100)
 template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[1].widget, markers[1], nil, nil, 2)
 assert(markers[1].widget.content.label == "Horde x4",
     "horde members should remain counted inside the expanded edge buffer")
-for _, position in pairs(units[markers[4].unit].nodes) do position.screen_x = -180 end
+move_on_screen(markers[4], -180)
 template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[1].widget, markers[1], nil, nil, 2.1)
 assert(markers[1].widget.content.label == "Horde x3",
     "horde count should still decrease after a member leaves the edge buffer")
 ui_motion = false
 units[markers[4].unit].body.x = 20
-for _, position in pairs(units[markers[4].unit].nodes) do position.screen_x = 400 end
+move_on_screen(markers[4], 400)
 template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[4].widget, markers[4], nil, nil, 2.15)
 assert(markers[4].widget.content.draw_box and not markers[4].widget.content.draw_dot,
     "disabling HUD motion should snap a split horde member to its box state")
@@ -182,6 +202,27 @@ markers[1].remove = false
 template.update_function(parent, { scale = 1, inverse_scale = 1 }, markers[1].widget, markers[1], nil, nil, 2.3)
 assert(markers[1].remove,
     "horde markers should fail closed when the lifecycle table is unavailable")
+do
+    -- Between shape refreshes a box must keep following its enemy without reading bones.
+    HEALTH_ALIVE = { [markers[2].unit] = true }
+    local marker, renderer = markers[2], { scale = 1, inverse_scale = 1 }
+    template.update_function(parent, renderer, marker.widget, marker, nil, nil, 5)
+    local left = marker.widget.offset[1] + marker.widget.style.left.offset[1]
+    position_reads = 0
+    marker.widget.offset[1] = marker.widget.offset[1] + 25
+    template.update_function(parent, renderer, marker.widget, marker, nil, nil, 5.001)
+    assert(position_reads == 0, "a box should not read any bones between refreshes")
+    assert(math.abs(marker.widget.offset[1] + marker.widget.style.left.offset[1] - left - 25) < 0.001,
+        "a box should follow its enemy every frame between refreshes")
+    marker.angle = math.pi
+    template.update_function(parent, renderer, marker.widget, marker, nil, nil, 6)
+    assert(position_reads == 0 and not marker.widget.visible,
+        "enemies behind the camera should cost no bone reads and stay hidden")
+    marker.angle = 0
+    template.update_function(parent, renderer, marker.widget, marker, nil, nil, 7)
+    assert(marker.widget.visible and position_reads > 0,
+        "enemies should return as soon as they are back in view")
+end
 do
     local states
     for i = 1, 20 do

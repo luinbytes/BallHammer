@@ -1,6 +1,7 @@
 local UIWidget = require("scripts/managers/ui/ui_widget")
 local mod = get_mod("BallHammer")
 local Bounds = mod:io_dofile("BallHammer/scripts/mods/BallHammer/BallHammerBounds")
+local Draw = mod:io_dofile("BallHammer/scripts/mods/BallHammer/BallHammerDraw")
 local template = {}
 
 template.name = "ballhammer_pickup_marker"
@@ -16,6 +17,8 @@ local CARD_HEIGHT = 24
 local DETACH_GAP = 6
 local transition_states = {}
 local layout_visible = {}
+local visible_markers = {}
+local next_order = 0
 
 local function motion_enabled()
     local getter = mod.get_ui_motion_enabled
@@ -45,6 +48,7 @@ local function text_style(font_size, alignment, color, offset, size)
         text_vertical_alignment = "center",
         font_type = "mono_tide_regular",
         font_size = font_size,
+        drop_shadow = true,
         text_color = table.clone(color),
         offset = offset,
         size = size,
@@ -60,16 +64,12 @@ local function apply_card_size(widget)
     style.accent.offset[1], style.accent.size[2] = -CARD_WIDTH * 0.5 + 2, 22
     style.name.font_size, style.name.size[1], style.name.size[2] = 10, CARD_WIDTH - 40, 22
     style.name.offset[1] = -14
-    style.name_shadow.font_size = 10
-    style.name_shadow.size[1], style.name_shadow.size[2] = CARD_WIDTH - 40, 22
-    style.name_shadow.offset[1] = -13
     style.distance.font_size = 10
     style.distance.size[1], style.distance.size[2] = 26, 22
     style.distance.offset[1] = CARD_WIDTH * 0.5 - 17
 end
 
-template.create_widget_defintion = function(_, scenegraph_id)
-    return UIWidget.create_definition({
+local PASSES = {
         {
             pass_type = "rect",
             style_id = "shadow",
@@ -92,13 +92,6 @@ template.create_widget_defintion = function(_, scenegraph_id)
         },
         {
             pass_type = "text",
-            style_id = "name_shadow",
-            value_id = "name",
-            value = "",
-            style = text_style(11, "left", { 180, 0, 0, 0 }, { -17, -1, 3 }, { 164, 20 }),
-        },
-        {
-            pass_type = "text",
             style_id = "name",
             value_id = "name",
             value = "",
@@ -111,56 +104,52 @@ template.create_widget_defintion = function(_, scenegraph_id)
             value = "",
             style = text_style(11, "right", { 255, 218, 222, 228 }, { 88, 0, 4 }, { 34, 20 }),
         },
-    }, scenegraph_id)
+}
+
+template.create_widget_defintion = function(_, scenegraph_id)
+    return UIWidget.create_definition(PASSES, scenegraph_id)
 end
 
 local last_layout_t
 
-local function marker_projection(parent, ui_renderer, marker, widget)
-    widget = widget or marker.widget
-    if not widget then return false end
-    if parent and ui_renderer and parent._get_camera then
-        local camera = parent:_get_camera()
-        local position = Unit.world_position(marker.unit, template.unit_node)
-        if camera and position then
-            return Bounds.point_in_screen_buffer(parent, ui_renderer, camera, position)
-        end
-    end
-    local offset = widget.offset or { 0, 0 }
-    return marker.draw, offset[1], offset[2]
+local function by_name(a, b)
+    if a.name ~= b.name then return a.name < b.name end
+    if a.distance ~= b.distance then return a.distance < b.distance end
+    return a.order < b.order
 end
 
-local function layout_markers(parent, ui_renderer, t)
+local function layout_markers(ui_renderer, t)
     if t ~= nil and last_layout_t == t then return end
     last_layout_t = t
-    for unit in pairs(layout_visible) do layout_visible[unit] = nil end
-    local markers = {}
+    table.clear(layout_visible)
+    table.clear(visible_markers)
+    local markers = visible_markers
     local max_distance = mod.get_pickup_distance()
     if type(max_distance) ~= "number" then return end
     for unit, marker in pairs(mod.pickup_marker_refs) do
-        if ALIVE and ALIVE[unit] then
-            local widget = marker.widget
-            local distance = widget and widget.content.distance
+        local widget = marker.widget
+        local distance = widget and widget.content.distance
+        if distance and distance <= max_distance and ALIVE and ALIVE[unit]
+            and not Bounds.behind(marker) then
             local data = marker.data or mod.get_pickup_data(unit)
-            local in_buffer, x, y = marker_projection(parent, ui_renderer, marker)
-            if in_buffer and distance and distance <= max_distance
+            -- The game has just projected this pickup into the widget's offset.
+            local x, y = widget.offset[1], widget.offset[2]
+            if (not ui_renderer or Bounds.anchor_in_screen_buffer(
+                    ui_renderer, x, y, Bounds.OFFSCREEN_BUFFER))
                 and valid_data(data) and mod.get_pickup_visible(data) then
                 layout_visible[unit] = true
-                markers[#markers + 1] = {
-                    marker = marker,
-                    x = x,
-                    y = y,
-                    distance = distance,
-                    name = data.name,
-                }
+                local item = marker.ballhammer_item
+                if not item then
+                    next_order = next_order + 1
+                    item = { marker = marker, order = next_order }
+                    marker.ballhammer_item = item
+                end
+                item.x, item.y, item.distance, item.name = x, y, distance, data.name
+                markers[#markers + 1] = item
             end
         end
     end
-    table.sort(markers, function(a, b)
-        if a.name ~= b.name then return a.name < b.name end
-        if a.distance ~= b.distance then return a.distance < b.distance end
-        return tostring(a.marker.unit) < tostring(b.marker.unit)
-    end)
+    table.sort(markers, by_name)
 
     -- ponytail: pickup counts are tiny; add a spatial index when scan cost becomes measurable.
     local assigned = {}
@@ -184,11 +173,7 @@ local function layout_markers(parent, ui_renderer, t)
                 end
             end
 
-            table.sort(cluster, function(a, b)
-                if a.name ~= b.name then return a.name < b.name end
-                if a.distance ~= b.distance then return a.distance < b.distance end
-                return tostring(a.marker.unit) < tostring(b.marker.unit)
-            end)
+            if #cluster > 2 then table.sort(cluster, by_name) end
             local anchor_x, anchor_y = 0, 0
             for j = 1, #cluster do
                 anchor_x = anchor_x + cluster[j].x
@@ -221,6 +206,7 @@ end
 
 template.on_enter = function(widget, marker)
     marker.widget = widget
+    Draw.collapse(widget, PASSES, 10)
     widget.offset = widget.offset or { 0, 0, 0 }
     apply_card_size(widget)
     local data = marker.data or mod.get_pickup_data(marker.unit)
@@ -245,7 +231,7 @@ template.on_exit = function(_, marker)
     end
 end
 
-template.update_function = function(parent, ui_renderer, widget, marker, _, _, t)
+template.update_function = function(_, ui_renderer, widget, marker, _, _, t)
     if not (ALIVE and ALIVE[marker.unit]) then
         marker.remove = true
         widget.visible = false
@@ -270,7 +256,7 @@ template.update_function = function(parent, ui_renderer, widget, marker, _, _, t
         widget.visible = false
         return
     end
-    layout_markers(parent, ui_renderer, t)
+    layout_markers(ui_renderer, t)
     if not layout_visible[marker.unit] then
         widget.visible = false
         return
@@ -289,7 +275,6 @@ template.update_function = function(parent, ui_renderer, widget, marker, _, _, t
     glow_color[1], glow_color[2], glow_color[3], glow_color[4] =
         math.floor(45 * fade + 0.5),
         data.color[2], data.color[3], data.color[4]
-    widget.style.name_shadow.text_color[1] = math.floor(140 * fade + 0.5)
     widget.style.distance.text_color[1] = math.floor(255 * fade + 0.5)
     widget.style.background.color[1] = math.floor(125 * fade + 0.5)
     widget.style.shadow.color[1] = math.floor(55 * fade + 0.5)

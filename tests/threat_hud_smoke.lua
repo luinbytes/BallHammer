@@ -41,9 +41,12 @@ package.preload["scripts/settings/ui/ui_workspace_settings"] = function()
     return { screen = { size = { 1920, 1080 }, position = { 0, 0, 0 } } }
 end
 package.preload["scripts/managers/ui/ui_widget"] = function()
-    return { create_definition = function(passes, scenegraph_id)
-        return { passes = passes, scenegraph_id = scenegraph_id }
-    end }
+    return {
+        create_definition = function(passes, scenegraph_id)
+            return { passes = passes, scenegraph_id = scenegraph_id }
+        end,
+        destroy = function(_, widget) widget.destroyed = true end,
+    }
 end
 package.preload["scripts/foundation/utilities/script_camera"] = function()
     return { position = function(camera) return camera.position end }
@@ -148,11 +151,15 @@ HudElementBase = {
         self._parent = parent
         self.definitions = definitions
         self._widgets_by_name = {}
+        self._widgets = {}
         for name, definition in pairs(definitions.widget_definitions) do
             self._widgets_by_name[name] = make_widget(definition)
+            self._widgets[#self._widgets + 1] = self._widgets_by_name[name]
         end
     end,
     update = function() end,
+    _draw_widgets = function(self) self.draw_pass(self) end,
+    set_dirty = function(self) for _, widget in ipairs(self._widgets) do widget.dirty = true end end,
 }
 class = function(name, parent_name)
     local value = { super = _G[parent_name] }
@@ -340,5 +347,56 @@ assert(not element._widgets_by_name.threat.content.visible
     and not element._widgets_by_name.compass.content.visible
     and not element._widgets_by_name.player_header.content.visible,
     "every tactical HUD surface should obey its master switch")
+
+do
+    -- The game redraws a cached widget only when it is dirty.
+    local names = element._widgets_by_name
+    local function dirty_after(t)
+        for _, widget in pairs(names) do widget.dirty = nil end
+        element:update(0.016, t, nil, {}, nil)
+        local dirty, count = {}, 0
+        for name, widget in pairs(names) do
+            if widget.dirty then dirty[name], count = true, count + 1 end
+        end
+        return dirty, count
+    end
+    setmetatable(element, { __index = function(_, key) return ThreatHud[key] or HudElementBase[key] end })
+    show_status, show_compass, show_players = true, true, true
+    local dirty, count = dirty_after(20)
+    assert(dirty.status_1 and dirty.compass and dirty.player_1, "panels should redraw when shown")
+    for i = 1, 5 do dirty_after(20 + i) end
+    dirty, count = dirty_after(30)
+    assert(count == 0, "an unchanged HUD should not be redrawn")
+    status_rows[2].state = "WAITING"
+    dirty, count = dirty_after(31)
+    assert(count == 1 and dirty.status_2, "a changed row should redraw only its own widget")
+    threat_text = "DODGE 0.1"
+    dirty = dirty_after(31.01)
+    assert(dirty.threat, "a new danger warning should redraw at once")
+    hud_opacity = 60
+    dirty = dirty_after(31.02)
+    assert(dirty.status_header and dirty.compass and dirty.player_1,
+        "an opacity change should redraw every panel")
+    for _, widget in pairs(names) do widget.dirty = nil end
+    element:set_visible(false, {}, true)
+    for _, widget in pairs(names) do assert(widget.destroyed, "hiding the HUD should free cached drawing") end
+    element:set_visible(true, {}, true)
+    for _, widget in pairs(names) do assert(widget.dirty, "showing the HUD again should redraw everything") end
+    -- A cached pass that was only just created must count as visible, or hiding it leaves a ghost.
+    local shown, hidden = { data = {} }, { data = {} }
+    names.compass.passes, names.threat.passes = { shown }, { hidden }
+    for _, widget in pairs(names) do widget.passes = widget.passes or {} end
+    element.draw_pass = function() shown.data.retained_id = 1 end
+    element:_draw_widgets(0.016, 32, nil, {}, {})
+    assert(shown.data.visible and not hidden.data.visible,
+        "a pass drawn for a single frame must still be freed when it hides")
+    local summary_pass
+    for _, pass in ipairs(element.definitions.widget_definitions.compass.passes) do
+        if pass.value_id == "summary" then summary_pass = pass end
+    end
+    assert(not summary_pass.visibility_function({ visible = true, summary = "" })
+        and summary_pass.visibility_function({ visible = true, summary = "1 THREAT" }),
+        "empty cached text should be hidden until it has something to show")
+end
 
 print("BallHammer tactical HUD smoke: ok")
