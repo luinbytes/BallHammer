@@ -8,3 +8,4 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 
 ### Technical notes
 - Synced the shared workflow files from luinbytes/workflow.
+- Removed dead code, a finished compass research note and repeated test setup. The mod behaves the same.
