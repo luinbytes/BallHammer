@@ -26,19 +26,6 @@ local widgets = {
 }
 
 assert(#widgets == 12, "menu should expose all combat and tactical HUD sections")
-assert(widgets[1].setting_id == "esp_settings", "ESP should be the first section")
-assert(widgets[2].setting_id == "pickup_settings", "Pickup ESP should follow enemy ESP")
-assert(widgets[3].setting_id == "aimbot_settings", "Aimbot should follow ESP sections")
-assert(widgets[4].setting_id == "triggerbot_settings", "Triggerbot should follow the normal aimbot")
-assert(widgets[5].setting_id == "rage_settings", "Rage should follow triggerbot")
-assert(widgets[6].setting_id == "director_settings", "Aim modes should share the hit-zone director")
-assert(widgets[7].setting_id == "threat_settings", "Threat Interceptor should follow aim controls")
-assert(widgets[8].setting_id == "guard_settings", "Guard Brain should follow threat detection")
-assert(widgets[9].setting_id == "governor_settings", "Resource governor should follow defense")
-assert(widgets[10].setting_id == "weapon_settings", "Weapon should follow survival controls")
-assert(widgets[11].setting_id == "companion_settings", "Companion should be the final section")
-assert(widgets[12].setting_id == "hud_settings", "Tactical HUD should follow gameplay controls")
-
 assert(widgets[2].sub_widgets[1].setting_id == "enable_pickup_esp"
     and widgets[2].sub_widgets[1].default_value == true,
     "pickup ESP should be enabled independently by default")

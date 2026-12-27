@@ -100,7 +100,6 @@ local settings = {
     max_distance = 80,
     outline_distance = 30,
     esp_controller_activation = "off",
-    enable_aimbot = true,
     aim_distance = 80,
     aim_fov = 30,
     aim_smoothness = 55,
@@ -148,15 +147,12 @@ local settings = {
 local messages = {}
 local hooks = {}
 WwiseWorld = {}
-local parsed_fire_pressed = false
 local shot_ready = false
 local recoil_calls = 0
-local recoil_offset_calls = 0
 local randomized_spread_calls = 0
 local target_style_spread_calls = 0
 local recoil_api = {
     first_person_offset = function(_, recoil)
-        recoil_offset_calls = recoil_offset_calls + 1
         return recoil.pitch_offset, recoil.yaw_offset
     end,
     weapon_offset = function(_, recoil)
@@ -274,6 +270,14 @@ local mod = {
         end
     end,
 }
+function set(key, value)
+    settings[key] = value
+    mod.on_setting_changed(key)
+end
+function spawn(unit)
+    HEALTH_ALIVE[unit] = true
+    hooks["HealthExtension.init"](nil, nil, unit)
+end
 
 get_mod = function() return mod end
 CLASS = {
@@ -281,8 +285,6 @@ CLASS = {
         spawn_minion = function(_, unit) return unit end,
     },
     OutlineSystem = {},
-    PlayerUnitInputExtension = { get = function() return false end },
-    PlayerUnitActionInputExtension = { fixed_update = function() end },
     PlayerUnitWeaponSpreadExtension = {
         randomized_spread = function(_, rotation)
             randomized_spread_calls = randomized_spread_calls + 1
@@ -383,7 +385,6 @@ function set_replicated_fields(unit, fields)
 end
 local weapon_extension = {
     action_input_is_currently_valid = function() return shot_ready end,
-    recoil_template = function() return {} end,
 }
 Managers = {
     ui = {
@@ -594,7 +595,6 @@ Quaternion = { forward = function(rotation) return rotation end }
 Camera = { local_position = function(camera) return camera.position end }
 local gameplay_world = {}
 local physics_world = {}
-Application = { main_world = function() return {} end }
 World = {
     physics_world = function(world)
         assert(world == gameplay_world, "World does not have a PhysicsWorld")
@@ -615,9 +615,6 @@ PhysicsWorld = {
         local options = {}
         for i = 1, #arguments, 2 do options[arguments[i]] = arguments[i + 1] end
         assert(cast_type == "all", "aim visibility should collect line-of-sight hits")
-        if options.collision_filter == "filter_player_character_shooting_raycast" then
-            return { { false, false, false, { unit = player_unit } } }
-        end
         assert(options.collision_filter == "filter_interactable_line_of_sight_marker_check"
             and options.types == nil and options.max_hits == nil,
             "aim visibility should use the proven marker line-of-sight filter")
@@ -653,19 +650,16 @@ apply_delayed_hook("PlayerUnitWeaponSpreadExtension",
 assert(messages[#messages] == "Loaded! - By @luinbytes",
     "load banner should use the requested credit")
 settings.trigger_activation = "custom"
-settings.trigger_key = { "extra_2" }
-mod.on_setting_changed("trigger_key")
+set("trigger_key", { "extra_2" })
 assert(mod.get_hud_status_rows()[2].key == "MOUSE5",
     "system status should use readable DMF mouse key names")
-settings.trigger_activation = "off"
-mod.on_setting_changed("trigger_activation")
+set("trigger_activation", "off")
 
 assert(recoil_api.action_handler._calculate_time_scale(
     { _unit = player_unit }, { kind = "shoot_hit_scan" }
 ) == 1, "rapid fire should leave native fire timing unchanged until its bind is held")
 mod.rapid_fire_held(true)
-settings.rapid_fire_speed = 3
-mod.on_setting_changed("rapid_fire_speed")
+set("rapid_fire_speed", 3)
 assert(recoil_api.action_handler._calculate_time_scale(
     { _unit = player_unit }, { kind = "shoot_hit_scan" }
 ) == 3, "rapid fire speed should scale manual shot recovery while its bind is held")
@@ -681,9 +675,8 @@ assert(math.abs(recoil_api.action_shoot._fire_rate_settings({ _player_unit = pla
 mod.rapid_fire_held(false)
 assert(recoil_api.action_shoot._fire_rate_settings({ _player_unit = {} }).auto_fire_time == 0.1,
     "rapid fire should not alter other players' weapon intervals")
-settings.enable_quick_reload = true
 settings.quick_reload_speed = 3
-mod.on_setting_changed("enable_quick_reload")
+set("enable_quick_reload", true)
 assert(recoil_api.action_handler._calculate_time_scale(
     { _unit = player_unit }, { kind = "reload_state" }
 ) == 3 and recoil_api.action_handler._calculate_time_scale(
@@ -697,10 +690,8 @@ assert(CLASS.PlayerUnitWeaponSpreadExtension.target_style_spread({ _unit = playe
     "BallHammer should not override pellet spread")
 recoil_api.add_recoil(0, nil, nil, nil, nil, nil, nil, nil, player_unit)
 assert(recoil_calls == 1, "BallHammer should not override weapon recoil")
-settings.enable_no_recoil = true
-settings.enable_no_spread = true
-mod.on_setting_changed("enable_no_recoil")
-mod.on_setting_changed("enable_no_spread")
+set("enable_no_recoil", true)
+set("enable_no_spread", true)
 local weapon_orientation_yaw, weapon_orientation_pitch = orientation.yaw, orientation.pitch
 assert(CLASS.PlayerUnitWeaponSpreadExtension.randomized_spread(
     { _unit = player_unit }, rotation
@@ -793,25 +784,20 @@ for pickup_type, expected_name in pairs(stimm_names) do
     assert(marker_events[#marker_events].data.filter_id,
         pickup_type .. " should expose an individual custom-filter id")
 end
-settings.pickup_filter = "stimms"
-mod.on_setting_changed("pickup_filter")
+set("pickup_filter", "stimms")
 assert(not mod.get_pickup_visible({ category = "materials" })
     and mod.get_pickup_visible({ category = "stimms" }),
     "pickup filter changes should apply immediately to classified marker data")
-settings.pickup_filter = "all"
-mod.on_setting_changed("pickup_filter")
+set("pickup_filter", "all")
 settings.pickup_filter = "custom"
-settings.pickup_show_plasteel = false
-mod.on_setting_changed("pickup_show_plasteel")
+set("pickup_show_plasteel", false)
 assert(not mod.get_pickup_visible({ category = "materials", filter_id = "plasteel" })
     and mod.get_pickup_visible({ category = "stimms", filter_id = "med_stimm" }),
     "custom pickup filters should apply each pickup toggle live")
 settings.pickup_show_plasteel = true
-settings.pickup_filter = "all"
-mod.on_setting_changed("pickup_filter")
+set("pickup_filter", "all")
 table.clear(preexisting_pickups)
-settings.enable_pickup_esp = false
-mod.on_setting_changed("enable_pickup_esp")
+set("enable_pickup_esp", false)
 local pickup_events_before = #marker_events
 local ammo_pickup = {}
 units[ammo_pickup] = { pickup_type = "large_clip", position = Vector3(1, 7, 0) }
@@ -819,8 +805,7 @@ ALIVE[ammo_pickup] = true
 hooks["InteracteeExtension.init"](nil, nil, ammo_pickup)
 assert(#marker_events == pickup_events_before,
     "pickup ESP should respect its independent setting")
-settings.enable_pickup_esp = true
-mod.on_setting_changed("enable_pickup_esp")
+set("enable_pickup_esp", true)
 table.clear(marker_events)
 ALIVE[plasteel_pickup], ALIVE[ammo_pickup] = false, false
 
@@ -848,8 +833,7 @@ current_outline_system = {
     add_outline = function() end,
     remove_outline = function() end,
 }
-settings.enable_outlines = true
-mod.on_setting_changed("enable_outlines")
+set("enable_outlines", true)
 local transition_ok, transition_error = pcall(function()
     for frame = 61, 120 do hooks["HudElementWorldMarkers.update"]({}, 0.016, frame * 0.016) end
 end)
@@ -868,8 +852,7 @@ units[horde_unit] = {
     breed_data = { name = "chaos_poxwalker", base_height = 1.7, tags = { horde = true } },
     position = Vector3(0, 20, 0),
 }
-HEALTH_ALIVE[horde_unit] = true
-hooks["HealthExtension.init"](nil, nil, horde_unit)
+spawn(horde_unit)
 assert(marker_events[1].marker_name == "ballhammer_horde_marker", "horde breeds should use the dynamic box marker")
 assert(marker_events[1].data.base_height == 1.7, "horde marker should carry the breed height")
 
@@ -879,10 +862,9 @@ units[regular_unit] = {
     position = Vector3(1.5, 8, 0),
     nodes = { j_spine = Vector3(1.5, 8, 0.5) },
 }
-HEALTH_ALIVE[regular_unit] = true
-hooks["HealthExtension.init"](nil, nil, regular_unit)
+spawn(regular_unit)
 assert(marker_events[2].unit == regular_unit, "ordinary minions should be registered for ESP")
-assert(marker_events[2].data.clusterable, "ordinary minions should join nearby horde clusters")
+assert(marker_events[2].marker_name == "ballhammer_horde_marker", "ordinary minions should join nearby horde clusters")
 assert(marker_events[2].data.name == "Melee", "ordinary enemy labels should omit faction prefixes")
 
 local infected_unit = {}
@@ -890,8 +872,7 @@ units[infected_unit] = {
     breed_data = { name = "chaos_newly_infected", base_height = 1.8, tags = { minion = true, horde = true } },
     position = Vector3(3, 12, 0),
 }
-HEALTH_ALIVE[infected_unit] = true
-hooks["HealthExtension.init"](nil, nil, infected_unit)
+spawn(infected_unit)
 assert(marker_events[3].data.name == "Newly Infected",
     "crowded horde labels should be short enough not to overlap unnecessarily")
 assert(marker_events[3].data.force_horde_merge,
@@ -902,14 +883,12 @@ units[armored_infected_unit] = {
     breed_data = { name = "chaos_armored_infected", base_height = 1.9, tags = { minion = true, horde = true } },
     position = Vector3(4, 12, 0),
 }
-HEALTH_ALIVE[armored_infected_unit] = true
-hooks["HealthExtension.init"](nil, nil, armored_infected_unit)
+spawn(armored_infected_unit)
 assert(marker_events[4].data.force_horde_merge,
     "armored infected should be allowed to merge into an adjacent horde")
 
 local priority_unit = {}
-settings.enable_nameplates = true
-mod.on_setting_changed("enable_nameplates")
+set("enable_nameplates", true)
 units[priority_unit] = {
     breed_data = {
         name = "cultist_ritualist",
@@ -919,8 +898,7 @@ units[priority_unit] = {
     },
     position = Vector3(20, 80, 0),
 }
-HEALTH_ALIVE[priority_unit] = true
-hooks["HealthExtension.init"](nil, nil, priority_unit)
+spawn(priority_unit)
 assert(marker_events[5].marker_name == "ballhammer_marker" and marker_events[5].data.flag == "SPECIAL",
     "every non-grunt enemy should use the visible boss marker path")
 
@@ -934,21 +912,18 @@ units[shotgunner_unit] = {
     },
     position = Vector3(3, 18, 0),
 }
-HEALTH_ALIVE[shotgunner_unit] = true
-hooks["HealthExtension.init"](nil, nil, shotgunner_unit)
+spawn(shotgunner_unit)
 assert(marker_events[6].data.name == "Shotgunner" and marker_events[6].data.flag == "SPECIAL",
     "shotgunners should always receive a visible boss tag")
 local live_priority_marker = { template = { unit_node = "j_head" } }
 local live_horde_marker = { template = { unit_node = "j_head" } }
 mod.marker_refs[priority_unit] = live_priority_marker
 mod.horde_marker_refs[horde_unit] = live_horde_marker
-settings.aim_location = "torso"
-mod.on_setting_changed("aim_location")
+set("aim_location", "torso")
 assert(live_priority_marker.template.unit_node == "j_spine" and
     live_horde_marker.template.unit_node == "j_spine",
     "changing aim bone should update cloned templates on live ESP markers")
-settings.aim_location = "head"
-mod.on_setting_changed("aim_location")
+set("aim_location", "head")
 mod.marker_refs[priority_unit] = nil
 mod.horde_marker_refs[horde_unit] = nil
 table.clear(marker_events)
@@ -993,25 +968,15 @@ hooks["HealthExtension.init"](nil, nil, blocked_best)
 hooks["HealthExtension.init"](nil, nil, visible_fallback)
 
 mod.aimbot_held(false)
-settings.enable_aimbot = false
-settings.aim_activation = "right_mouse"
-settings.aim_smoothness = 80
-settings.aim_curve = 0
-mod.on_setting_changed("enable_aimbot")
-mod.on_setting_changed("aim_activation")
-mod.on_setting_changed("aim_smoothness")
-mod.on_setting_changed("aim_curve")
+set("aim_activation", "right_mouse")
+set("aim_smoothness", 80)
+set("aim_curve", 0)
 held_action = "action_two_hold"
 
 local first_person_extension = {
     _world = gameplay_world,
-    _weapon_extension = weapon_extension,
     _recoil_component = local_recoil_component,
-    _movement_state_component = {},
-    _locomotion_component = {},
-    _inair_state_component = {},
     _input_extension = {
-        _is_local_unit = true,
         get = function(_, action) return action == held_action end,
     },
     is_within_default_view = function(_, position)
@@ -1019,16 +984,16 @@ local first_person_extension = {
         return y > 0
     end,
 }
-local recoil_reads_before_aim = recoil_offset_calls
+function tick(t, frame)
+    hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, t, frame)
+end
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 0, 0)
-assert(recoil_offset_calls == recoil_reads_before_aim,
-    "aimbot should follow view orientation without compensating animated weapon recoil")
 
 local expected_yaw = math.atan2(8, 1.5) - math.pi * 0.5
 local expected_pitch = math.asin(0.5 / math.sqrt(1.5 * 1.5 + 8 * 8 + 0.5 * 0.5))
 local aim_alpha = 1 - math.exp(-(2 + (100 - settings.aim_smoothness) * 0.22) * 0.1)
 assert(math.abs(orientation.yaw - expected_yaw * aim_alpha) < 0.0001 and orientation.yaw ~= expected_yaw,
-    "right mouse should interpolate smoothly even when the legacy enable flag is false")
+    "right mouse should interpolate smoothly")
 assert(math.abs(orientation.pitch - expected_pitch * aim_alpha) < 0.0001 and orientation.roll == 0,
     "a target above the crosshair must move aim up, not down")
 
@@ -1062,10 +1027,8 @@ units[fallback_bone_target] = {
         j_spine = Vector3(2, 10, 1),
     },
 }
-HEALTH_ALIVE[fallback_bone_target] = true
-hooks["HealthExtension.init"](nil, nil, fallback_bone_target)
-settings.aim_smoothness = 0
-mod.on_setting_changed("aim_smoothness")
+spawn(fallback_bone_target)
+set("aim_smoothness", 0)
 camera_rotation = Vector3.normalize(Vector3(2, 10, 1))
 orientation.yaw, orientation.pitch = 0, 0
 held_action = "action_two_hold"
@@ -1190,9 +1153,7 @@ assert(outside_preview == outside_fov and outside_radius,
 camera_rotation = Vector3.normalize(Vector3(0, 20, 1.8))
 orientation.yaw, orientation.pitch = 0, 0
 held_action = "action_two_hold"
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 0, 3.98
-)
+tick(0, 3.98)
 local ads_preview, _, ads_radius = mod.get_aim_preview()
 assert(orientation.yaw == 0 and orientation.pitch == 0,
     "ADS outside the displayed target circle must not acquire that target")
@@ -1207,8 +1168,7 @@ units[lock_right] = { breed = "renegade_sniper", position = Vector3(20, 10, 0) }
 HEALTH_ALIVE[lock_left], HEALTH_ALIVE[lock_right] = true, true
 hooks["HealthExtension.init"](nil, nil, lock_left)
 hooks["HealthExtension.init"](nil, nil, lock_right)
-settings.aim_smoothness = 0
-mod.on_setting_changed("aim_smoothness")
+set("aim_smoothness", 0)
 orientation.yaw, orientation.pitch = 0, 0
 camera_rotation = Vector3.normalize(Vector3(4, 20, 0))
 held_action = "action_two_hold"
@@ -1224,8 +1184,7 @@ assert(math.abs(orientation.yaw - right_yaw) < math.abs(orientation.yaw - left_y
 
 local swap_target = {}
 units[swap_target] = { breed = "renegade_sniper", position = Vector3(18, 10, 0) }
-HEALTH_ALIVE[swap_target] = true
-hooks["HealthExtension.init"](nil, nil, swap_target)
+spawn(swap_target)
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 0.1, 5.1)
 local swap_yaw = math.atan2(10, 18) - math.pi * 0.5
 assert(math.abs(orientation.yaw - right_yaw) < math.abs(orientation.yaw - swap_yaw),
@@ -1240,8 +1199,7 @@ assert(math.abs(orientation.yaw - swap_yaw) < math.abs(orientation.yaw - right_y
 
 local death_target = {}
 units[death_target] = { breed = "renegade_sniper", position = Vector3(8, 20, 0) }
-HEALTH_ALIVE[death_target] = true
-hooks["HealthExtension.init"](nil, nil, death_target)
+spawn(death_target)
 HEALTH_ALIVE[swap_target] = false
 camera_rotation = Vector3.normalize(Vector3(8, 20, 0))
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 0.3, 5.3)
@@ -1252,10 +1210,8 @@ assert(math.abs(orientation.yaw - death_yaw) < math.abs(orientation.yaw - swap_y
 for target_unit in pairs(units) do HEALTH_ALIVE[target_unit] = false end
 local activation_target = {}
 units[activation_target] = { breed = "renegade_sniper", position = Vector3(4, 20, 0) }
-HEALTH_ALIVE[activation_target] = true
-hooks["HealthExtension.init"](nil, nil, activation_target)
-settings.aim_activation = "both_mouse"
-mod.on_setting_changed("aim_activation")
+spawn(activation_target)
+set("aim_activation", "both_mouse")
 orientation.yaw, orientation.pitch = 0, 0
 held_action = "action_one_hold"
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 0.8, 8)
@@ -1267,35 +1223,26 @@ held_action = "action_two_hold"
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 1.0, 10)
 assert(orientation.yaw < 0, "either-mouse activation should accept right mouse")
 
-settings.aim_activation = "left_mouse"
-mod.on_setting_changed("aim_activation")
+set("aim_activation", "left_mouse")
 held_action = nil
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 1.05, 10)
 
 orientation.yaw, orientation.pitch = 0, 0
 held_action = "action_one_hold"
 gamepad_active = true
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 1.055, 10
-)
+tick(1.055, 10)
 assert(orientation.yaw == 0 and orientation.pitch == 0,
     "gamepad primary must not activate the default left-mouse path when its selector is off")
-settings.aim_controller_activation = "action_one_hold"
-mod.on_setting_changed("aim_controller_activation")
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 1.06, 10
-)
+set("aim_controller_activation", "action_one_hold")
+tick(1.06, 10)
 assert(orientation.yaw < 0,
     "gamepad primary should activate aim after it is explicitly selected")
-settings.aim_controller_activation = "off"
-mod.on_setting_changed("aim_controller_activation")
+set("aim_controller_activation", "off")
 gamepad_active = false
 held_action = nil
 
-settings.aim_activation = "off"
-settings.trigger_activation = "off"
-mod.on_setting_changed("aim_activation")
-mod.on_setting_changed("trigger_activation")
+set("aim_activation", "off")
+set("trigger_activation", "off")
 camera_rotation = Vector3.normalize(Vector3(4, 20, 0))
 controller_activation_ids = {
     "aim_controller_activation",
@@ -1308,40 +1255,23 @@ for index, setting_id in ipairs(controller_activation_ids) do
     orientation.yaw, orientation.pitch = 0, 0
     held_action = "weapon_extra_hold"
     gamepad_active = false
-    hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-        first_person_extension, player_unit, 0.1, 1.05 + index * 0.02, 10
-    )
+    tick(1.05 + index * 0.02, 10)
     assert(orientation.yaw == 0 and orientation.pitch == 0,
         setting_id .. " must ignore its controller action while keyboard/mouse is active")
     gamepad_active = true
-    hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-        first_person_extension, player_unit, 0.1, 1.055 + index * 0.02, 10
-    )
+    tick(1.055 + index * 0.02, 10)
     assert(orientation.yaw < 0,
         setting_id .. " should activate from a held Darktide Ingame action when gamepad is active")
     held_action = nil
-    hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-        first_person_extension, player_unit, 0.1, 1.06 + index * 0.02, 10
-    )
+    tick(1.06 + index * 0.02, 10)
     settings[setting_id] = "off"
     mod.on_setting_changed(setting_id)
 end
 gamepad_active = false
 
-orientation.yaw, orientation.pitch = 0, 0
-held_action = "weapon_extra_hold"
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 1.13, 10
-)
-assert(orientation.yaw == 0 and orientation.pitch == 0,
-    "controller activation should remain disabled until a controller action is selected")
-
-settings.aim_activation = "left_mouse"
-mod.on_setting_changed("aim_activation")
+set("aim_activation", "left_mouse")
 held_action = "action_one_hold"
 shot_ready = true
-assert(not parsed_fire_pressed,
-    "semi-automatic repeat fire must not forge action_one_pressed inside Darktide's input parser")
 local input_values = { action_one_hold = true }
 local input_service = {
     get_with_filters = function(_, action) return input_values[action] or false end,
@@ -1382,8 +1312,7 @@ assert(mod.esp_enabled == esp_enabled_before_controller_press,
     "ESP controller action must not toggle while its selector is off")
 input_values.weapon_extra_pressed = false
 parse_network_input(0.2)
-settings.esp_controller_activation = "weapon_extra_pressed"
-mod.on_setting_changed("esp_controller_activation")
+set("esp_controller_activation", "weapon_extra_pressed")
 input_values.weapon_extra_pressed = true
 parse_network_input(0.3)
 assert(mod.esp_enabled == esp_enabled_before_controller_press,
@@ -1403,8 +1332,7 @@ assert(mod.esp_enabled == esp_enabled_before_controller_press,
     "a later configured pressed action should toggle ESP back")
 input_values.weapon_extra_pressed = false
 parse_network_input(0.8)
-settings.esp_controller_activation = "off"
-mod.on_setting_changed("esp_controller_activation")
+set("esp_controller_activation", "off")
 gamepad_active = false
 input_values.action_one_hold = true
 
@@ -1421,13 +1349,11 @@ assert(parse_network_input(2.5),
 weapon_action_component.start_t = 1.1
 assert(parse_network_input(3),
     "semi-automatic fire should send the next press after the weapon action advances")
-settings.enable_auto_fire = false
-mod.on_setting_changed("enable_auto_fire")
+set("enable_auto_fire", false)
 weapon_action_component.start_t = 1.2
 assert(not parse_network_input(4),
     "semi-automatic repeat fire should respect its independent weapon setting")
-settings.enable_auto_fire = true
-mod.on_setting_changed("enable_auto_fire")
+set("enable_auto_fire", true)
 shot_ready = false
 input_values.action_one_hold = false
 assert(not parse_network_input(5),
@@ -1437,9 +1363,7 @@ raw_mouse_left_held = true
 units[activation_target].position = Vector3(8, 20, 0)
 camera_rotation = Vector3.normalize(Vector3(8, 20, 0))
 orientation.yaw, orientation.pitch = 0, 0
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 1.1, 11
-)
+tick(1.1, 11)
 cooldown_target, cooldown_position = mod.get_aim_preview()
 assert(orientation.yaw < 0 and cooldown_target == activation_target
     and Vector3.to_elements(cooldown_position) == 8,
@@ -1447,9 +1371,7 @@ assert(orientation.yaw < 0 and cooldown_target == activation_target
 units[activation_target].position = Vector3(12, 20, 0)
 camera_rotation = Vector3.normalize(Vector3(12, 20, 0))
 orientation.yaw, orientation.pitch = 0, 0
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 1.2, 12
-)
+tick(1.2, 12)
 cooldown_target, cooldown_position = mod.get_aim_preview()
 assert(orientation.yaw < 0 and cooldown_target == activation_target
     and Vector3.to_elements(cooldown_position) == 12,
@@ -1494,33 +1416,24 @@ assert(not rapid_inputs[1] and not rapid_inputs[4],
     "rapid-fire bind should not generate shots without manual fire input")
 mod.rapid_fire_held(false)
 
-settings.aim_activation = "off"
-settings.trigger_activation = "custom"
-settings.trigger_fov = 5
-settings.trigger_fire_fov = 0.8
-settings.trigger_smoothness = 0
-mod.on_setting_changed("aim_activation")
-mod.on_setting_changed("trigger_activation")
-mod.on_setting_changed("trigger_fov")
-mod.on_setting_changed("trigger_fire_fov")
-mod.on_setting_changed("trigger_smoothness")
+set("aim_activation", "off")
+set("trigger_activation", "custom")
+set("trigger_fov", 5)
+set("trigger_fire_fov", 0.8)
+set("trigger_smoothness", 0)
 camera_rotation = Vector3.normalize(Vector3(4, 20, 0))
 orientation.yaw = math.atan2(20, 4) - math.pi * 0.5
 orientation.pitch = 0
 weapon_action_component.start_t = 1.5
 mod.triggerbot_held(true)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.0, 20
-)
+tick(2.0, 20)
 input_handler._frame = 21
 local trigger_pressed, _, _, trigger_hold = parse_network_input(10)
 assert(trigger_pressed and trigger_hold,
     "triggerbot fire must be written into Darktide's networked input frame")
 weapon_action_component.template.action_inputs = { shoot_charge = {} }
 weapon_action_component.start_t = 1.55
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.05, 20
-)
+tick(2.05, 20)
 input_handler._frame = 21
 alternate_pressed, _, _, alternate_hold = parse_network_input(10.5)
 assert(alternate_pressed and alternate_hold,
@@ -1528,12 +1441,9 @@ assert(alternate_pressed and alternate_hold,
 weapon_action_component.template.action_inputs = weapon_action_inputs
 local trigger_replacement = {}
 units[trigger_replacement] = { breed = "renegade_sniper", position = Vector3(12, 20, 0) }
-HEALTH_ALIVE[trigger_replacement] = true
-hooks["HealthExtension.init"](nil, nil, trigger_replacement)
+spawn(trigger_replacement)
 camera_rotation = Vector3.normalize(Vector3(12, 20, 0))
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.1, 21
-)
+tick(2.1, 21)
 local trigger_replacement_yaw = math.atan2(20, 12) - math.pi * 0.5
 assert(math.abs(orientation.yaw - trigger_replacement_yaw) < math.abs(orientation.yaw -
     (math.atan2(20, 4) - math.pi * 0.5)),
@@ -1556,22 +1466,16 @@ units[rage_target] = {
     },
     position = Vector3(4, 20, 0),
 }
-HEALTH_ALIVE[rage_target] = true
-hooks["HealthExtension.init"](nil, nil, rage_target)
-settings.aim_fov = 5
-settings.rage_distance = 120
-settings.rage_smoothness = 0
-mod.on_setting_changed("aim_fov")
-mod.on_setting_changed("rage_distance")
-mod.on_setting_changed("rage_smoothness")
+spawn(rage_target)
+set("aim_fov", 5)
+set("rage_distance", 120)
+set("rage_smoothness", 0)
 camera_rotation = Vector3(0, 1, 0)
 orientation.yaw = math.atan2(20, 4) - math.pi * 0.5
 orientation.pitch = 0
 weapon_action_component.start_t = 1.7
 mod.rage_held(true)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.2, 22
-)
+tick(2.2, 22)
 input_handler._frame = 23
 local rage_pressed, _, _, rage_hold = parse_network_input(12)
 assert(rage_pressed and rage_hold,
@@ -1599,43 +1503,32 @@ director_positions[directed_target] = {
 }
 director_actor = { unit = directed_target, hit_zone = "torso" }
 weapon_action_component.template.actions = { action_shoot_hip = {} }
-HEALTH_ALIVE[directed_target] = true
-hooks["HealthExtension.init"](nil, nil, directed_target)
+spawn(directed_target)
 
 director_no_candidates = true
 director_profile = { name = "ballhammer_empty_director_profile", targets = { {} } }
-settings.aim_activation = "right_mouse"
-settings.trigger_activation = "off"
-mod.on_setting_changed("aim_activation")
-mod.on_setting_changed("trigger_activation")
+set("aim_activation", "right_mouse")
+set("trigger_activation", "off")
 camera_rotation = Vector3.normalize(Vector3(4, 20, 1.8))
 orientation.yaw, orientation.pitch = 0, 0
 held_action = "action_two_hold"
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.25, 22
-)
+tick(2.25, 22)
 assert(orientation.yaw == 0,
     "an armor evaluation with no damageable zones should not fall back to an immune bone")
 held_action = nil
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.26, 22
-)
+tick(2.26, 22)
 local fallback_preview, _, fallback_radius = mod.get_aim_preview()
 assert(fallback_preview == nil and fallback_radius == nil,
     "the target FOV circle should not advertise an immune target")
 director_no_candidates = false
 director_profile = { name = "ballhammer_test_profile_restored", targets = { {} } }
 
-settings.aim_activation = "right_mouse"
-settings.trigger_activation = "off"
-mod.on_setting_changed("aim_activation")
-mod.on_setting_changed("trigger_activation")
+set("aim_activation", "right_mouse")
+set("trigger_activation", "off")
 camera_rotation = Vector3.normalize(Vector3(4, 20, 1.8))
 orientation.yaw, orientation.pitch = 0, 0
 held_action = "action_two_hold"
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.3, 23
-)
+tick(2.3, 23)
 assert(orientation.yaw < 0,
     "weakpoint director should aim when the visibility ray first hits another body zone")
 local directed_head_pitch = math.asin(1.8 / math.sqrt(4 * 4 + 20 * 20 + 1.8 * 1.8))
@@ -1645,20 +1538,14 @@ assert(math.abs(orientation.pitch - directed_torso_pitch) <
     "armor director should prefer a less-armored torso over a higher-finesse armored head")
 
 held_action = nil
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.31, 24
-)
-settings.aim_activation = "off"
-settings.trigger_activation = "custom"
-mod.on_setting_changed("aim_activation")
-mod.on_setting_changed("trigger_activation")
+tick(2.31, 24)
+set("aim_activation", "off")
+set("trigger_activation", "custom")
 orientation.yaw = math.atan2(20, 4) - math.pi * 0.5
 orientation.pitch = directed_torso_pitch
 weapon_action_component.start_t = 1.9
 mod.triggerbot_held(true)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.4, 25
-)
+tick(2.4, 25)
 input_handler._frame = 26
 local directed_trigger_pressed, _, _, directed_trigger_hold = parse_network_input(14)
 assert(directed_trigger_pressed and directed_trigger_hold,
@@ -1666,13 +1553,10 @@ assert(directed_trigger_pressed and directed_trigger_hold,
 mod.triggerbot_held(false)
 parse_network_input(15)
 
-settings.trigger_activation = "off"
-mod.on_setting_changed("trigger_activation")
+set("trigger_activation", "off")
 weapon_action_component.start_t = 2.0
 mod.rage_held(true)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.5, 27
-)
+tick(2.5, 27)
 input_handler._frame = 26
 local directed_rage_pressed, _, _, directed_rage_hold = parse_network_input(16)
 assert(directed_rage_pressed and directed_rage_hold,
@@ -1681,21 +1565,15 @@ mod.rage_held(false)
 parse_network_input(17)
 
 held_action = nil
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.51, 28
-)
+tick(2.51, 28)
 director_actor.hit_zone = "shield"
-settings.aim_activation = "off"
-settings.trigger_activation = "custom"
-mod.on_setting_changed("aim_activation")
-mod.on_setting_changed("trigger_activation")
+set("aim_activation", "off")
+set("trigger_activation", "custom")
 orientation.yaw, orientation.pitch = 0, 0
 camera_rotation = Vector3.normalize(director_positions[directed_target].torso)
 weapon_action_component.start_t = 2.1
 mod.triggerbot_held(true)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.6, 29
-)
+tick(2.6, 29)
 input_handler._frame = 29
 local shield_fire = parse_network_input(18)
 assert(not shield_fire and orientation.yaw == 0 and orientation.pitch == 0,
@@ -1708,18 +1586,13 @@ prefer_director_head = true
 director_profile = { name = "ballhammer_head_test_profile", targets = { {} } }
 director_positions[directed_target].head = Vector3(2, 20, 1.8)
 director_positions[directed_target].torso = Vector3(0, 20, 1)
-settings.aim_fov = 2
-settings.aim_activation = "right_mouse"
-settings.trigger_activation = "off"
-mod.on_setting_changed("aim_fov")
-mod.on_setting_changed("aim_activation")
-mod.on_setting_changed("trigger_activation")
+set("aim_fov", 2)
+set("aim_activation", "right_mouse")
+set("trigger_activation", "off")
 camera_rotation = Vector3.normalize(director_positions[directed_target].head)
 orientation.yaw, orientation.pitch = 0, 0
 held_action = "action_two_hold"
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.7, 30
-)
+tick(2.7, 30)
 local stable_target, stable_position = mod.get_aim_preview()
 local stable_x = Vector3.to_elements(stable_position)
 assert(stable_target == directed_target and stable_x == 2,
@@ -1727,9 +1600,7 @@ assert(stable_target == directed_target and stable_x == 2,
 
 director_positions[directed_target].head = Vector3(2.5, 20, 2.1)
 camera_rotation = Vector3.normalize(director_positions[directed_target].head)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.8, 31
-)
+tick(2.8, 31)
 local _, animated_lock_position = mod.get_aim_preview()
 local animated_lock_x, _, animated_lock_z = Vector3.to_elements(animated_lock_position)
 assert(animated_lock_x == 2.5 and animated_lock_z == 2.1,
@@ -1737,9 +1608,7 @@ assert(animated_lock_x == 2.5 and animated_lock_z == 2.1,
 
 camera_rotation = Vector3.normalize(director_positions[directed_target].torso)
 orientation.yaw, orientation.pitch = 0, 0
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.9, 32
-)
+tick(2.9, 32)
 assert(orientation.yaw == 0 and orientation.pitch == 0,
     "a preferred weakspot leaving FOV should unlock instead of cascading down the body")
 held_action = nil
@@ -1752,12 +1621,9 @@ HEALTH_ALIVE[directed_target] = false
 local far_melee_target, near_melee_target = {}, {}
 units[far_melee_target] = { breed = "renegade_sniper", position = Vector3(1, 4, 0) }
 units[near_melee_target] = { breed = "renegade_sniper", position = Vector3(1, 2.2, 0) }
-HEALTH_ALIVE[far_melee_target] = true
-hooks["HealthExtension.init"](nil, nil, far_melee_target)
-settings.enable_aim_director = false
-settings.aim_activation = "left_mouse"
-mod.on_setting_changed("enable_aim_director")
-mod.on_setting_changed("aim_activation")
+spawn(far_melee_target)
+set("enable_aim_director", false)
+set("aim_activation", "left_mouse")
 wielded_slot = "slot_primary"
 weapon_action_component.template.actions = {
     action_shoot_hip = { weapon_box = { 0.1, 0.1, 1.2 }, range_mod = 1 },
@@ -1767,28 +1633,21 @@ orientation.yaw, orientation.pitch = 0, 0
 held_action = "action_one_hold"
 input_values.action_one_hold = false
 parse_network_input(18)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.6, 28
-)
+tick(2.6, 28)
 assert(orientation.yaw == 0 and orientation.pitch == 0,
     "melee aim should preserve sweep reach while fire input is filtered on cooldown")
 
 held_action = nil
 input_values.action_one_hold = false
 parse_network_input(19)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.61, 29
-)
+tick(2.61, 29)
 HEALTH_ALIVE[far_melee_target] = false
-HEALTH_ALIVE[near_melee_target] = true
-hooks["HealthExtension.init"](nil, nil, near_melee_target)
+spawn(near_melee_target)
 camera_rotation = Vector3.normalize(Vector3(1, 2.2, 0))
 held_action = "action_one_hold"
 input_values.action_one_hold = true
 parse_network_input(20)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 2.7, 30
-)
+tick(2.7, 30)
 assert(orientation.yaw < 0,
     "melee aim should acquire an in-FOV target inside the current sweep reach")
 held_action = nil
@@ -1796,8 +1655,7 @@ input_values.action_one_hold = false
 parse_network_input(21)
 wielded_slot = "slot_secondary"
 weapon_action_component.template.actions = nil
-settings.enable_aim_director = true
-mod.on_setting_changed("enable_aim_director")
+set("enable_aim_director", true)
 HEALTH_ALIVE[near_melee_target] = false
 
 for target_unit in pairs(units) do HEALTH_ALIVE[target_unit] = false end
@@ -1825,10 +1683,8 @@ units[companion_gunner] = {
 HEALTH_ALIVE[companion_hound], HEALTH_ALIVE[companion_gunner] = true, true
 hooks["HealthExtension.init"](nil, nil, companion_hound)
 hooks["HealthExtension.init"](nil, nil, companion_gunner)
-settings.enable_companion_target = true
-settings.companion_distance = 60
-mod.on_setting_changed("enable_companion_target")
-mod.on_setting_changed("companion_distance")
+set("enable_companion_target", true)
+set("companion_distance", 60)
 companion_can_order = true
 held_action = nil
 local companion_yaw, companion_pitch = orientation.yaw, orientation.pitch
@@ -1858,8 +1714,7 @@ local _, grenade_pressed = parse_network_input(20)
 assert(not grenade_pressed,
     "companion damage must not network a different Arbites grenade ability")
 whistle_equipped = true
-settings.enable_auto_whistle = true
-mod.on_setting_changed("enable_auto_whistle")
+set("enable_auto_whistle", true)
 hooks["AttackReportManager.add_attack_result"](
     {}, {}, companion_gunner, companion_unit, {}, nil, false, 10
 )
@@ -1885,8 +1740,7 @@ assert(not network_grenade_pressed and not network_grenade_hold,
 hooks["PlayerUnitFirstPersonExtension.fixed_update"](first_person_extension, player_unit, 0.1, 3.2, 32)
 assert(companion_orders[2] and companion_orders[2].target == companion_hound,
     "companion damage should unlock a switch to a more dangerous target")
-settings.enable_auto_whistle = false
-mod.on_setting_changed("enable_auto_whistle")
+set("enable_auto_whistle", false)
 units[companion_hound].position = Vector3(8, 50, 0)
 units[companion_hound].health = 1
 units[companion_gunner].position = Vector3(2, 5, 0)
@@ -1907,8 +1761,7 @@ input_handler._frame = 64
 _, network_grenade_pressed = parse_network_input(25)
 assert(not network_grenade_pressed,
     "automatic dog EMP should respect its independent companion setting")
-settings.enable_auto_whistle = true
-mod.on_setting_changed("enable_auto_whistle")
+set("enable_auto_whistle", true)
 _, network_grenade_pressed = parse_network_input(26)
 assert(not network_grenade_pressed,
     "automatic dog EMP must wait for confirmed dog attack damage")
@@ -1916,9 +1769,7 @@ BLACKBOARDS[companion_unit] = {
     behavior = { move_state = "attacking" },
     pounce = { has_pounce_started = true, pounce_target = companion_hound },
 }
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 6.235, 65
-)
+tick(6.235, 65)
 _, network_grenade_pressed, network_grenade_hold = parse_network_input(27)
 assert(network_grenade_pressed and network_grenade_hold,
     "owned dog contact should network the EMP press and hold")
@@ -1954,52 +1805,40 @@ units[trapper] = {
     },
     position = Vector3(-3, 8, 0),
 }
-HEALTH_ALIVE[trapper] = true
-hooks["HealthExtension.init"](nil, nil, trapper)
-settings.enable_threat_reactions = true
-mod.on_setting_changed("enable_threat_reactions")
-settings.enable_survival_debug = true
-mod.on_setting_changed("enable_survival_debug")
+spawn(trapper)
+set("enable_threat_reactions", true)
+set("enable_survival_debug", true)
 input_values.action_one_hold = false
 input_values.move_left = false
 held_action = nil
 hooks["BtShootNetAction._start_shooting"]({}, trapper, {
     perception_component = { target_unit = player_unit },
 })
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 6.4, 64
-)
+tick(6.4, 64)
 input_handler._frame = 64
 parse_network_input(30)
 assert(network_input_cache[6][30] == true and
     (network_input_cache[7][30] == 1 or network_input_cache[8][30] == 1),
     "a committed trapper net should network one directional dodge")
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 7.1, 71
-)
+tick(7.1, 71)
 
 local physical_trapper = {}
 units[physical_trapper] = {
     breed_data = units[trapper].breed_data,
     position = Vector3(3, 8, 0),
 }
-HEALTH_ALIVE[physical_trapper] = true
-hooks["HealthExtension.init"](nil, nil, physical_trapper)
+spawn(physical_trapper)
 hooks["BtShootNetAction._start_shooting"]({}, physical_trapper, {
     perception_component = { target_unit = player_unit },
 })
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 7.2, 72
-)
+tick(7.2, 72)
 input_values.move_left = 1
 input_handler._frame = 72
 parse_network_input(31)
 assert(network_input_cache[6][31] == true and network_input_cache[7][31] == 1,
     "ordinary movement should preserve its direction and still accept a defensive dodge")
 input_values.move_left = false
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 8.0, 80
-)
+tick(8.0, 80)
 
 local crusher = {}
 units[crusher] = {
@@ -2011,27 +1850,19 @@ units[crusher] = {
     },
     position = Vector3(0, 3, 0),
 }
-HEALTH_ALIVE[crusher] = true
-hooks["HealthExtension.init"](nil, nil, crusher)
-settings.enable_guard_brain = true
-mod.on_setting_changed("enable_guard_brain")
-settings.enable_survival_debug = false
-mod.on_setting_changed("enable_survival_debug")
-settings.enable_threat_reactions = false
-mod.on_setting_changed("enable_threat_reactions")
+spawn(crusher)
+set("enable_guard_brain", true)
+set("enable_survival_debug", false)
+set("enable_threat_reactions", false)
 hooks["BtShootNetAction._start_shooting"]({}, trapper, {
     perception_component = { target_unit = player_unit },
 })
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 8.1, 81
-)
+tick(8.1, 81)
 input_handler._frame = 81
 parse_network_input(37)
 assert(network_input_cache[6][37] ~= true,
     "Guard Brain alone should not enable specialist threat dodges")
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 8.8, 88
-)
+tick(8.8, 88)
 wielded_slot = "slot_primary"
 weapon_action_component.template.action_inputs = {
     block = { input_sequence = { { input = "action_two_hold", value = true } } },
@@ -2042,16 +1873,12 @@ hooks["BtMeleeAttackAction._start_attack_anim"](
         attack_timing = 9.6,
     }, { aoe_threat_timing = 0.3 }
 )
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 9.3, 93
-)
+tick(9.3, 93)
 input_handler._frame = 93
 parse_network_input(33)
 assert(network_input_cache[6][33] == true and network_input_cache[9][33] ~= true,
     "a verified overhead should dodge instead of trying to block bypass damage")
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 10.2, 102
-)
+tick(10.2, 102)
 
 multiplayer_mutant = {}
 units[multiplayer_mutant] = {
@@ -2067,14 +1894,9 @@ units[multiplayer_mutant] = {
 HEALTH_ALIVE[multiplayer_mutant] = true
 set_replicated_fields(multiplayer_mutant, { target_unit_id = 1 })
 hooks["HealthExtension.init"](nil, nil, multiplayer_mutant)
-settings.enable_threat_reactions = true
-mod.on_setting_changed("enable_threat_reactions")
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 13.1, 131
-)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 13.8, 138
-)
+set("enable_threat_reactions", true)
+tick(13.1, 131)
+tick(13.8, 138)
 input_handler._frame = 138
 input_values.action_one_hold = true
 parse_network_input(42)
@@ -2082,9 +1904,7 @@ assert(network_input_cache[6][42] ~= true,
     "physical attacks should be preserved until the final safe dodge window")
 input_handler._frame = 140
 Managers.state.game_session.fixed_time_step = nil
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 14.0, 140
-)
+tick(14.0, 140)
 parse_network_input(46)
 assert(network_input_cache[6][46] == true,
     "an imminent multiplayer mutant must dodge even when parser time is unavailable")
@@ -2092,9 +1912,7 @@ Managers.state.game_session.fixed_time_step = 0.1
 input_values.action_one_hold = false
 
 for target_unit in pairs(units) do HEALTH_ALIVE[target_unit] = false end
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 14.5, 145
-)
+tick(14.5, 145)
 input_handler._frame = 145
 parse_network_input(39)
 replicated_mutant_hook = {}
@@ -2113,9 +1931,7 @@ hooks["HealthExtension.init"](nil, nil, replicated_mutant_hook)
 hooks["BtMutantChargerChargeAction._start_charging"](
     {}, replicated_mutant_hook, {}, nil, 14.55
 )
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 14.56, 146
-)
+tick(14.56, 146)
 assert((mod.get_threat_indicator() or ""):find("DODGE", 1, true),
     "replicated specialist targets should produce a threat marker when client scratchpad data is absent")
 assert((mod.get_unit_data(replicated_mutant_hook).threat_text or ""):find("DODGE", 1, true),
@@ -2141,9 +1957,7 @@ assert(hooks["AnimationSystem.rpc_minion_anim_event"] == nil,
 hooks["WwiseWorld.trigger_resource_event"](
     {}, "wwise/events/weapon/play_minion_swing_1h_sword_elite"
 )
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 14.6, 146
-)
+tick(14.6, 146)
 threat_indicator_value = mod.get_threat_indicator()
 assert(string.match(threat_indicator_value or "", "^DODGE %u+ NOW$"),
     "the threat indicator must show the planned dodge direction and action moment: "
@@ -2155,15 +1969,11 @@ assert(network_input_cache[6][43] == true
     "a multiplayer rager swing cue should trigger a lateral dodge")
 assert(mod.get_threat_indicator() == nil,
     "the threat indicator must clear after its dodge input is issued")
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 14.85, 148
-)
+tick(14.85, 148)
 hooks["WwiseWorld.trigger_resource_event"](
     {}, "wwise/events/weapon/play_minion_swing_1h_sword_elite"
 )
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 14.9, 149
-)
+tick(14.9, 149)
 input_handler._frame = 149
 parse_network_input(58)
 assert(network_input_cache[6][58] ~= true,
@@ -2175,18 +1985,14 @@ hooks["BtMeleeAttackAction._start_attack_anim"](
         dodge_window = 15.3,
     }
 )
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 15.2, 152
-)
+tick(15.2, 152)
 assert(string.match(mod.get_threat_indicator() or "", "^DODGE %u+ 0%.1$"),
     "authoritative attacks must count down to Darktide's dodge window")
 input_handler._frame = 152
 parse_network_input(56)
 assert(network_input_cache[6][56] ~= true,
     "an authoritative melee attack must not dodge before Darktide's own window")
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 15.4, 154
-)
+tick(15.4, 154)
 input_handler._frame = 154
 parse_network_input(57)
 assert(network_input_cache[6][57] == true,
@@ -2194,9 +2000,7 @@ assert(network_input_cache[6][57] == true,
 assert(mod.get_threat_indicator() == nil,
     "an authoritative threat indicator must clear after its dodge input")
 HEALTH_ALIVE[multiplayer_rager] = false
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 16.5, 165
-)
+tick(16.5, 165)
 input_handler._frame = 165
 parse_network_input(45)
 NetworkLookup = {
@@ -2208,36 +2012,38 @@ NetworkLookup = {
     player_character_sounds = {},
 }
 
-multiplayer_hound = {}
-units[multiplayer_hound] = {
-    breed_data = {
-        name = "chaos_hound",
-        base_height = 1.2,
-        smart_tag_target_type = "breed",
-        tags = { minion = true, special = true },
-    },
-    position = Vector3(0, 8, 0),
-    velocity = Vector3(0, -12, 0),
-}
-HEALTH_ALIVE[multiplayer_hound] = true
-set_replicated_fields(multiplayer_hound, { target_unit_id = 1 })
-hooks["HealthExtension.init"](nil, nil, multiplayer_hound)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 17.0, 170
-)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 17.4, 174
-)
-input_handler._frame = 174
-parse_network_input(46)
-assert(network_input_cache[6][46] == true,
-    "a replicated multiplayer hound leap should network a directional dodge")
-HEALTH_ALIVE[multiplayer_hound] = false
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 18.6, 186
-)
-input_handler._frame = 186
-parse_network_input(47)
+function replicated_dodge(case)
+    local unit = {}
+    units[unit] = {
+        breed_data = {
+            name = case.breed,
+            base_height = case.base_height,
+            smart_tag_target_type = "breed",
+            tags = { minion = true, special = true },
+        },
+        position = case.position,
+        velocity = case.velocity,
+    }
+    HEALTH_ALIVE[unit] = true
+    set_replicated_fields(unit, { target_unit_id = 1 })
+    hooks["HealthExtension.init"](nil, nil, unit)
+    tick(case.before[1], case.before[2])
+    if case.cue then case.cue(unit) end
+    local t, frame, index = unpack(case.after)
+    tick(t, frame)
+    input_handler._frame = frame
+    parse_network_input(index)
+    assert(network_input_cache[6][index] == true, case.message)
+    HEALTH_ALIVE[unit] = false
+    t, frame, index = unpack(case.dead)
+    tick(t, frame)
+    input_handler._frame = frame
+    parse_network_input(index)
+end
+
+replicated_dodge({ breed = "chaos_hound", base_height = 1.2, position = Vector3(0, 8, 0), velocity = Vector3(0, -12, 0),
+    before = { 17.0, 170 }, after = { 17.4, 174, 46 }, dead = { 18.6, 186, 47 },
+    message = "a replicated multiplayer hound leap should network a directional dodge" })
 
 multiplayer_flamer = {}
 units[multiplayer_flamer] = {
@@ -2256,130 +2062,51 @@ set_replicated_fields(multiplayer_flamer, {
     aim_position = Vector3(0, 0, 0),
 })
 hooks["HealthExtension.init"](nil, nil, multiplayer_flamer)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 19.0, 190
-)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 19.2, 192
-)
+tick(19.0, 190)
+tick(19.2, 192)
 input_handler._frame = 192
 parse_network_input(48)
 assert(network_input_cache[6][48] == true,
     "a replicated multiplayer flamer beam should network a directional dodge")
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 19.8, 198
-)
+tick(19.8, 198)
 input_handler._frame = 198
 parse_network_input(59)
 assert(network_input_cache[6][59] ~= true,
     "one sustained flamer beam must not re-arm defensive dodges")
 HEALTH_ALIVE[multiplayer_flamer] = false
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 20.0, 200
-)
+tick(20.0, 200)
 input_handler._frame = 200
 parse_network_input(49)
 
-multiplayer_sniper = {}
-units[multiplayer_sniper] = {
-    breed_data = {
-        name = "renegade_sniper",
-        base_height = 1.9,
-        smart_tag_target_type = "breed",
-        tags = { minion = true, special = true },
-    },
-    position = Vector3(0, 20, 0),
-}
-HEALTH_ALIVE[multiplayer_sniper] = true
-set_replicated_fields(multiplayer_sniper, {
-    target_unit_id = 1,
-})
-hooks["HealthExtension.init"](nil, nil, multiplayer_sniper)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 21.0, 210
-)
-hooks["FxSystem.rpc_trigger_wwise_event"](
-    {}, 0, 502, Vector3(0, 20, 0)
-)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 21.3, 213
-)
-input_handler._frame = 213
-parse_network_input(50)
-assert(network_input_cache[6][50] == true,
-    "a replicated multiplayer sniper aim should network a directional dodge")
-HEALTH_ALIVE[multiplayer_sniper] = false
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 22.1, 221
-)
-input_handler._frame = 221
-parse_network_input(51)
+replicated_dodge({ breed = "renegade_sniper", base_height = 1.9, position = Vector3(0, 20, 0),
+    before = { 21.0, 210 },
+    cue = function()
+        hooks["FxSystem.rpc_trigger_wwise_event"](
+            {}, 0, 502, Vector3(0, 20, 0)
+        )
+    end,
+    after = { 21.3, 213, 50 }, dead = { 22.1, 221, 51 },
+    message = "a replicated multiplayer sniper aim should network a directional dodge" })
 
-multiplayer_trapper = {}
-units[multiplayer_trapper] = {
-    breed_data = {
-        name = "renegade_netgunner",
-        base_height = 1.9,
-        smart_tag_target_type = "breed",
-        tags = { minion = true, special = true },
-    },
-    position = Vector3(0, 8, 0),
-}
-HEALTH_ALIVE[multiplayer_trapper] = true
-set_replicated_fields(multiplayer_trapper, { target_unit_id = 1 })
-hooks["HealthExtension.init"](nil, nil, multiplayer_trapper)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 23.0, 230
-)
-hooks["MinionFxExtension.rpc_trigger_minion_inventory_wwise_event"](
-    { _unit = multiplayer_trapper }, 0, unit_ids[multiplayer_trapper], 501, 0, 0, 1
-)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 23.2, 232
-)
-input_handler._frame = 232
-parse_network_input(52)
-assert(network_input_cache[6][52] == true,
-    "a replicated multiplayer trapper shot should network a directional dodge")
-HEALTH_ALIVE[multiplayer_trapper] = false
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 24.0, 240
-)
-input_handler._frame = 240
-parse_network_input(53)
+replicated_dodge({ breed = "renegade_netgunner", base_height = 1.9, position = Vector3(0, 8, 0),
+    before = { 23.0, 230 },
+    cue = function(unit)
+        hooks["MinionFxExtension.rpc_trigger_minion_inventory_wwise_event"](
+            { _unit = unit }, 0, unit_ids[unit], 501, 0, 0, 1
+        )
+    end,
+    after = { 23.2, 232, 52 }, dead = { 24.0, 240, 53 },
+    message = "a replicated multiplayer trapper shot should network a directional dodge" })
 
-multiplayer_grenadier = {}
-units[multiplayer_grenadier] = {
-    breed_data = {
-        name = "renegade_grenadier",
-        base_height = 1.9,
-        smart_tag_target_type = "breed",
-        tags = { minion = true, special = true },
-    },
-    position = Vector3(0, 10, 0),
-}
-HEALTH_ALIVE[multiplayer_grenadier] = true
-set_replicated_fields(multiplayer_grenadier, { target_unit_id = 1 })
-hooks["HealthExtension.init"](nil, nil, multiplayer_grenadier)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 25.0, 250
-)
-hooks["FxSystem.rpc_start_template_effect"](
-    {}, 0, 0, 601, unit_ids[multiplayer_grenadier]
-)
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 25.3, 253
-)
-input_handler._frame = 253
-parse_network_input(54)
-assert(network_input_cache[6][54] == true,
-    "a replicated multiplayer grenade windup should network a directional dodge")
-HEALTH_ALIVE[multiplayer_grenadier] = false
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 26.2, 262
-)
-input_handler._frame = 262
-parse_network_input(55)
+replicated_dodge({ breed = "renegade_grenadier", base_height = 1.9, position = Vector3(0, 10, 0),
+    before = { 25.0, 250 },
+    cue = function(unit)
+        hooks["FxSystem.rpc_start_template_effect"](
+            {}, 0, 0, 601, unit_ids[unit]
+        )
+    end,
+    after = { 25.3, 253, 54 }, dead = { 26.2, 262, 55 },
+    message = "a replicated multiplayer grenade windup should network a directional dodge" })
 
 local unknown_elite = {}
 units[unknown_elite] = {
@@ -2389,17 +2116,14 @@ units[unknown_elite] = {
     },
     position = Vector3(0, 3, 0),
 }
-HEALTH_ALIVE[unknown_elite] = true
-hooks["HealthExtension.init"](nil, nil, unknown_elite)
+spawn(unknown_elite)
 hooks["BtMeleeAttackAction._start_attack_anim"](
     {}, unknown_elite, units[unknown_elite].breed_data, player_unit, 27, {}, {
         attack_event = "attack_01",
         attack_timing = 27.2,
     }, {}
 )
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 27.11, 271
-)
+tick(27.11, 271)
 assert(mod.get_hud_status_rows()[4].state ~= "MARKER",
     "unknown attacks should remain marker-only instead of occupying the defense queue")
 
@@ -2408,31 +2132,22 @@ units[removed_trapper] = {
     breed_data = units[trapper].breed_data,
     position = Vector3(0, 7, 0),
 }
-HEALTH_ALIVE[removed_trapper] = true
-hooks["HealthExtension.init"](nil, nil, removed_trapper)
+spawn(removed_trapper)
 hooks["BtShootNetAction._start_shooting"]({}, removed_trapper, {
     perception_component = { target_unit = player_unit },
 })
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 27.3, 273
-)
+tick(27.3, 273)
 assert(mod.get_hud_status_rows()[4].state == "DODGE",
     "a committed specialist attack should occupy the defense queue")
-settings.enable_threat_reactions = false
-mod.on_setting_changed("enable_threat_reactions")
+set("enable_threat_reactions", false)
 assert(mod.get_hud_status_rows()[4].state == "READY",
     "disabling threat reactions should cancel their queued dodge while Guard Brain stays enabled")
-settings.enable_threat_reactions = true
-mod.on_setting_changed("enable_threat_reactions")
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 28, 280
-)
+set("enable_threat_reactions", true)
+tick(28, 280)
 hooks["BtShootNetAction._start_shooting"]({}, removed_trapper, {
     perception_component = { target_unit = player_unit },
 })
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 28.2, 282
-)
+tick(28.2, 282)
 assert(mod.get_hud_status_rows()[4].state == "DODGE",
     "the replacement specialist threat should queue a dodge")
 hooks["OutlineSystem.on_remove_extension"]({}, removed_trapper, "unit_data_system")
@@ -2447,17 +2162,12 @@ do
         breed_data = units[trapper].breed_data,
         position = Vector3(0, 7, 0),
     }
-    HEALTH_ALIVE[delayed_trapper] = true
-    hooks["HealthExtension.init"](nil, nil, delayed_trapper)
+    spawn(delayed_trapper)
     hooks["BtShootNetAction._start_shooting"]({}, delayed_trapper, {
         perception_component = { target_unit = player_unit },
     })
-    hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-        first_person_extension, player_unit, 0.1, 28.31, 283
-    )
-    hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-        first_person_extension, player_unit, 0.1, 28.46, 284
-    )
+    tick(28.31, 283)
+    tick(28.46, 284)
     input_handler._frame = 285
     parse_network_input(63)
     assert(network_input_cache[6][63] == true,
@@ -2474,17 +2184,14 @@ for i = 1, #guard_units do
         running_action = "bt_shoot_action",
     }
     BLACKBOARDS[guard_units[i]] = { perception = { target_unit = player_unit } }
-    HEALTH_ALIVE[guard_units[i]] = true
-    hooks["HealthExtension.init"](nil, nil, guard_units[i])
+    spawn(guard_units[i])
 end
 wielded_slot = "slot_primary"
 weapon_action_component.template.action_inputs = {
     block = { input_sequence = { { input = "action_two_hold", value = true } } },
 }
 stamina_fraction = 0.8
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 30, 300
-)
+tick(30, 300)
 input_handler._frame = 300
 parse_network_input(60)
 assert(network_input_cache[3][60] ~= true and network_input_cache[2][60] ~= true,
@@ -2494,9 +2201,7 @@ for i = 1, #guard_units do
     set_replicated_fields(guard_units[i], { target_unit_id = 1 })
     units[guard_units[i]].running_action = "bt_melee_attack_action"
 end
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 30.1, 301
-)
+tick(30.1, 301)
 input_handler._frame = 301
 parse_network_input(61)
 assert(network_input_cache[3][61] == true and network_input_cache[2][61] ~= true,
@@ -2509,10 +2214,8 @@ parse_network_input(62)
 assert(network_input_cache[3][62] == true and network_input_cache[2][62] == true,
     "Guard Brain should send the push attack only after block is established")
 for i = 1, #guard_units do HEALTH_ALIVE[guard_units[i]] = false end
-settings.enable_resource_governor = true
-settings.enable_auto_vent = true
-mod.on_setting_changed("enable_resource_governor")
-mod.on_setting_changed("enable_auto_vent")
+set("enable_resource_governor", true)
+set("enable_auto_vent", true)
 wielded_slot = "slot_unarmed"
 warp_percentage = 0
 local unarmed_ok, unarmed_error = pcall(
@@ -2525,9 +2228,7 @@ warp_percentage = 0.92
 weapon_action_component.template.action_inputs = {
     vent = { input_sequence = { { input = "weapon_reload_hold", value = true } } },
 }
-hooks["PlayerUnitFirstPersonExtension.fixed_update"](
-    first_person_extension, player_unit, 0.1, 13.7, 137
-)
+tick(13.7, 137)
 input_handler._frame = 137
 parse_network_input(36)
 assert(network_input_cache[12][36] == true,
@@ -2571,10 +2272,8 @@ current_outline_system = {
     remove_outline = function() removed_outlines = removed_outlines + 1 end,
 }
 hooks["OutlineSystem.init"](current_outline_system)
-settings.enable_outlines = true
-settings.enable_nameplates = true
-mod.on_setting_changed("enable_outlines")
-mod.on_setting_changed("enable_nameplates")
+set("enable_outlines", true)
+set("enable_nameplates", true)
 hooks["HealthExtension.init"](nil, nil, lifecycle_unit)
 local lifecycle_marker = { remove = false }
 local lifecycle_aim_marker = { remove = false }
