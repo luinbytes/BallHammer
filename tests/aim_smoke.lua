@@ -1846,6 +1846,21 @@ fallback_director_target, fallback_director_position = mod.get_aim_preview()
 assert(fallback_director_target == directed_target and fallback_director_position
     and select(1, Vector3.to_elements(fallback_director_position)) == 0,
     "a later scan should acquire the next visible damageable zone")
+for tick = 1, 4 do
+    orientation.yaw, orientation.pitch = 0, 0
+    hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+        first_person_extension, player_unit, 0.1, 3.0 + tick * 0.02, 33 + tick
+    )
+    assert(orientation.pitch ~= 0,
+        "a lock on a lower-ranked zone should hold while a better zone stays outside the FOV")
+end
+director_positions[directed_target].head = Vector3(0, 20, 1.2)
+hooks["PlayerUnitFirstPersonExtension.fixed_update"](
+    first_person_extension, player_unit, 0.1, 3.1, 38
+)
+fallback_director_target, fallback_director_position = mod.get_aim_preview()
+assert(select(3, Vector3.to_elements(fallback_director_position)) == 1.2,
+    "a lock should still move up to a better zone once it enters the FOV")
 held_action = nil
 prefer_director_head = false
 director_actor = nil

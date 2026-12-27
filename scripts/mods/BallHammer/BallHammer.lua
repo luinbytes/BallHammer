@@ -1744,7 +1744,7 @@ end
 
 local function target_metrics(
     physics_world, target_unit, origin, camera_forward,
-    distance_limit, fov, ignore_fov, mode, on_screen, locked_zone_only
+    distance_limit, fov, ignore_fov, mode, on_screen, locked_zone
 )
     if not HEALTH_ALIVE or not HEALTH_ALIVE[target_unit] then return nil end
     local function within_fov(position, distance)
@@ -1787,12 +1787,13 @@ local function target_metrics(
 
     local candidates, director_handled = director_candidates(target_unit)
     for i = 1, candidates and #candidates or 0 do
-        local position, score, visible, distance = evaluate(
-            candidates[i].position, locked_zone_only
-        )
+        local zone = candidates[i].name
+        local is_locked = zone == locked_zone
+        local position, score, visible, distance = evaluate(candidates[i].position, is_locked)
         if visible then
-            if within_fov(position, distance) then return position, score, true, distance end
-            if locked_zone_only then return nil end
+            if within_fov(position, distance) then return position, score, true, distance, zone end
+            -- The held zone left the FOV: unlock instead of sliding to another part of the body.
+            if is_locked then return nil end
         end
     end
     if director_handled then
@@ -1820,6 +1821,7 @@ end
 
 local function clear_aim_lock()
     locked_target = nil
+    mod._locked_zone = nil
     locked_position = nil
     locked_mode = nil
 end
@@ -1902,10 +1904,12 @@ local function select_aim_target(
         if not HEALTH_ALIVE or not HEALTH_ALIVE[locked_target] then
             clear_aim_lock()
         else
-            current_position, current_score, current_visible, current_distance = target_metrics(
+            local zone
+            current_position, current_score, current_visible, current_distance, zone = target_metrics(
                 physics_world, locked_target, origin, camera_forward,
-                distance_limit, fov, mode == "rage" or mode == "preview", mode, on_screen, true
+                distance_limit, fov, mode == "rage" or mode == "preview", mode, on_screen, mod._locked_zone
             )
+            mod._locked_zone = zone
             if current_visible ~= true then
                 lost_target = locked_target
                 clear_aim_lock()
@@ -1913,16 +1917,17 @@ local function select_aim_target(
         end
     end
 
-    local best_unit, best_position, best_score, best_distance
+    local best_unit, best_position, best_score, best_distance, best_zone
     if not locked_target and allow_scan ~= false then
         if mode == "aim" and preferred_target ~= lost_target
             and preferred_target and aim_target_map[preferred_target] then
-            local position, score, visible, distance = target_metrics(
+            local position, score, visible, distance, zone = target_metrics(
                 physics_world, preferred_target, origin, camera_forward,
                 distance_limit, fov, false, mode, on_screen
             )
             if visible == true then
                 best_unit, best_position, best_score, best_distance = preferred_target, position, score, distance
+                best_zone = zone
             end
         end
         if not best_unit then
@@ -1931,13 +1936,14 @@ local function select_aim_target(
                 if best_score and best_score > items[i].bound then break end
                 local target_unit = items[i].unit
                 if target_unit ~= lost_target then
-                    local position, score, visible, distance = target_metrics(
+                    local position, score, visible, distance, zone = target_metrics(
                         physics_world, target_unit, origin, camera_forward,
                         distance_limit, fov, mode == "rage" or mode == "preview", mode, on_screen
                     )
                     if visible == true and (not best_score or score > best_score or
                        score == best_score and distance < best_distance) then
                         best_unit, best_position, best_score, best_distance = target_unit, position, score, distance
+                        best_zone = zone
                     end
                 end
             end
@@ -1947,6 +1953,7 @@ local function select_aim_target(
     if best_unit and not locked_target then
         locked_target = best_unit
         locked_mode = mode
+        mod._locked_zone = best_zone
         locked_position = Vector3Box(best_position)
         current_position, current_visible, current_distance = best_position, true, best_distance
     end

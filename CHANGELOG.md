@@ -15,6 +15,7 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 - Auto Fire works with toggled aim down sights, and melee aim uses the weapon's full reach while you wind up.
 - The squad list shows the new Sister Novitiate class as "Novitiate".
 - Drawing is much cheaper, which should help fps in big hordes. Boxes still follow enemies every frame, and their shape now updates 8 to 30 times a second depending on distance. Pickups far outside your pickup distance no longer get a marker.
+- Aim holds steady on an enemy's body when the head is just outside the aim circle, instead of letting go and grabbing it again.
 - Text shadows on enemy and pickup names are slightly lighter, because each name is now drawn once instead of twice.
 - Includes the July and August work that never reached `main`: the startup crash fix, steadier target locking, HUD animation with a setting to turn it off, and companion orders being off by default.
 - The style named after Perkaholic now uses its new name, Black Balls 3.
