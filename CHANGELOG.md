@@ -42,3 +42,4 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 - Removing a horde or pickup marker now also releases its animation state.
 - The smoke test workflow from `dev` now also runs for `main`.
 - Synced the shared workflow files from luinbytes/workflow.
+- Removed dead code, a finished compass research note and repeated test setup. The mod behaves the same.

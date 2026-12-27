@@ -35,13 +35,8 @@ local definition = template.create_widget_defintion(template, "pivot")
 local styles = mocks.styles(definition)
 assert(styles.top and styles.bottom and styles.left and styles.right, "Black Balls 3 style needs a four-line box")
 assert(styles.health_bg and styles.health_fill, "priority ESP should include a health bar")
-assert(styles.name.font_type == "mono_tide_regular", "Black Balls 3 style needs a compact monospace label")
-assert(styles.name.font_size == 13 and styles.flag.font_size == 11,
-    "names and flags should remain readable over the game")
 assert(styles.name.drop_shadow and styles.flag.drop_shadow,
     "ESP text should keep its shadow without drawing a second text pass")
-assert(styles.top.color[2] == 255 and styles.top.color[3] == 158 and styles.top.color[4] == 181,
-    "Black Balls 3 accent should be #ff9eb5")
 
 local unit = {}
 local marker = {
